@@ -106,7 +106,9 @@ export class CheckinService {
         return this.writeQueue
     }
     credentialsReady(config = this.config) {
-        if (this.site.supportsPassword && config.authMode === 'password') return !!config.account && !!config.password && config.allowInsecureLogin === true
+        if (this.site.supportsPassword && config.authMode === 'password') {
+            return !!config.account && !!config.password && (this.site.requiresInsecureLogin === false || config.allowInsecureLogin === true)
+        }
         return !!config.cookie && (!this.site.requiresFingerprint || !!config.fingerprint)
     }
     async saveConfig(input) {
@@ -126,14 +128,14 @@ export class CheckinService {
             }
             if (!['http:', 'https:'].includes(url.protocol) || url.hash || url.search) throw new CheckinError('CONFIG_INVALID', '代理需使用 http:// 或 https:// 地址')
         }
-        const authMode = this.site.supportsPassword ? String(input.authMode || this.config.authMode || 'cookie') : 'cookie'
+        const authMode = this.site.passwordOnly ? 'password' : this.site.supportsPassword ? String(input.authMode || this.config.authMode || 'cookie') : 'cookie'
         if (!['cookie', 'password'].includes(authMode)) throw new CheckinError('CONFIG_INVALID', '请选择 Cookie 或账号密码登录')
         let cookie = this.config.cookie,
             password = this.config.password,
             fingerprint = this.config.fingerprint
         if (authMode === 'cookie' && typeof input.cookie === 'string' && input.cookie.trim()) cookie = [...this.site.parseCookie(input.cookie.trim())].map(([key, value]) => key + '=' + value).join('; ')
         if (this.site.supportsPassword && typeof input.password === 'string' && input.password) {
-            if (input.password.length > 256 || /[\r\n]/.test(input.password)) throw new CheckinError('CONFIG_INVALID', 'FNAT 密码格式不正确')
+            if (input.password.length > 256 || /[\r\n]/.test(input.password)) throw new CheckinError('CONFIG_INVALID', `${this.site.name}密码格式不正确`)
             password = input.password
         }
         if (this.site.supportsPassword && authMode === 'password' && account !== this.config.account && !input.password) throw new CheckinError('CONFIG_INVALID', '切换账号时请重新填写密码')
@@ -141,9 +143,10 @@ export class CheckinService {
             if (!/^[a-f0-9]{32}$/i.test(input.fingerprint)) throw new CheckinError('CONFIG_INVALID', '浏览器标识格式不正确')
             fingerprint = input.fingerprint
         }
-        const allowInsecureLogin = this.site.supportsPassword && authMode === 'password' ? input.allowInsecureLogin === true : false
-        const credentialsReady = authMode === 'password' ? !!password && allowInsecureLogin : !!cookie && (!this.site.requiresFingerprint || !!fingerprint)
-        if (input.enabled && !credentialsReady) throw new CheckinError('CONFIG_INVALID', authMode === 'password' ? '请填写密码并确认 FNAT HTTP 登录风险' : '请先保存完整的登录信息')
+        const requiresInsecureLogin = this.site.supportsPassword && this.site.requiresInsecureLogin !== false
+        const allowInsecureLogin = requiresInsecureLogin && authMode === 'password' ? input.allowInsecureLogin === true : false
+        const credentialsReady = authMode === 'password' ? !!password && (!requiresInsecureLogin || allowInsecureLogin) : !!cookie && (!this.site.requiresFingerprint || !!fingerprint)
+        if (input.enabled && !credentialsReady) throw new CheckinError('CONFIG_INVALID', authMode === 'password' ? `请填写${this.site.name}密码${requiresInsecureLogin ? '并确认 HTTP 登录风险' : ''}` : '请先保存完整的登录信息')
         const now = this.clock().toISOString()
         const scheduleChanged = scheduleMode !== this.config.scheduleMode || (scheduleMode === 'fixed' ? input.time !== this.config.time : randomStart !== this.config.randomStart || randomEnd !== this.config.randomEnd)
         const newActivation = input.enabled && (!this.config.enabled || scheduleChanged || account !== this.config.account)
@@ -221,7 +224,8 @@ export class CheckinService {
         const now = this.clock()
         const runtime = await this.scheduleState(config, now)
         return {
-            config: { enabled, time, scheduleMode, randomStart, randomEnd, timeZone: TIME_ZONE, account, site: this.site.url, authMode, hasCookie: !!cookie, hasPassword: !!password, allowInsecureLogin, hasFingerprint: !!fingerprint, credentialsReady: this.credentialsReady(config), credentialsUpdatedAt, proxy },
+            config: { enabled, time, scheduleMode, randomStart, randomEnd, timeZone: TIME_ZONE, account, site: this.site.url, authMode, hasCookie: !!cookie, hasPassword: !!password, allowInsecureLogin, hasFingerprint: !!fingerprint, credentialsReady: this.credentialsReady(config), credentialsUpdatedAt, proxy,
+                capabilities: { supportsPassword: this.site.supportsPassword === true, passwordOnly: this.site.passwordOnly === true, requiresInsecureLogin: this.site.supportsPassword === true && this.site.requiresInsecureLogin !== false, requiresFingerprint: this.site.requiresFingerprint === true, supportsLottery: this.site.supportsLottery === true } },
             runtime: { ...runtime, schedulerActive: !!this.timer, serverTime: now.toISOString(), serverStartedAt: this.startedAt },
             records: await this.history(),
             ...(this.drawsDir ? {

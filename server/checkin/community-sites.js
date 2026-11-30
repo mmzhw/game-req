@@ -1,0 +1,293 @@
+import axios from 'axios'
+import { Buffer } from 'node:buffer'
+import { HttpsProxyAgent } from 'https-proxy-agent'
+import { CheckinError } from './laowang.js'
+
+export const XSIJISHE_SITE = 'https://xsijishe.net'
+export const WNFLB_SITE = 'https://www.wnflb2023.com'
+export const VRMOO_SITE = 'https://www.vrmoo.net'
+export const VRWANBA_SITE = 'https://www.vrwanba.com'
+
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36'
+const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const COOKIE_VALUE = /^[\x20-\x3A\x3C-\x7E]*$/
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function parseCookies(value) {
+    if (typeof value !== 'string' || !value || value.length > 32000 || /[\r\n]/.test(value)) {
+        throw new CheckinError('COOKIE_INVALID', 'Cookie 格式不正确')
+    }
+    const cookies = new Map()
+    for (const part of value.split(';')) {
+        const index = part.indexOf('=')
+        if (index < 1) continue
+        const name = part.slice(0, index).trim()
+        const item = part.slice(index + 1).trim()
+        if (!COOKIE_NAME.test(name) || !COOKIE_VALUE.test(item)) throw new CheckinError('COOKIE_INVALID', 'Cookie 格式不正确')
+        if (cookies.has(name)) throw new CheckinError('COOKIE_INVALID', 'Cookie 中存在重复字段')
+        cookies.set(name, item)
+    }
+    if (!cookies.size || cookies.size > 80) throw new CheckinError('COOKIE_INVALID', 'Cookie 格式不正确')
+    return cookies
+}
+
+export function parseXsijisheCookie(value) {
+    const cookies = parseCookies(value)
+    if (!cookies.get('SgL6_2132_auth') || !cookies.get('SgL6_2132_saltkey')) {
+        throw new CheckinError('COOKIE_INVALID', '请获取包含司机社 auth 和 saltkey 的完整 Cookie')
+    }
+    return cookies
+}
+
+export function parseWnflbCookie(value) {
+    const cookies = parseCookies(value)
+    const auth = [...cookies.keys()].find((name) => name.endsWith('_auth'))
+    if (!auth || !cookies.get(auth.slice(0, -5) + '_saltkey')) {
+        throw new CheckinError('COOKIE_INVALID', '请获取包含万能福利吧 auth 和 saltkey 的完整 Cookie')
+    }
+    return cookies
+}
+
+export function parseVrwanbaCookie(value) {
+    const cookies = parseCookies(value)
+    if (![...cookies.keys()].some((name) => name.startsWith('wordpress_logged_in_'))) {
+        throw new CheckinError('COOKIE_INVALID', '请获取包含 wordpress_logged_in 的 VR玩吧 Cookie')
+    }
+    return cookies
+}
+
+function responseBody(data) {
+    const safe = data && typeof data === 'object'
+        ? Object.fromEntries(['success', 'code', 'msg', 'message'].filter((key) => ['boolean', 'number', 'string'].includes(typeof data[key])).map((key) => [key, String(data[key]).slice(0, 160)]))
+        : null
+    const text = safe && Object.keys(safe).length ? JSON.stringify(safe) : ''
+    return { bytes: Buffer.byteLength(typeof data === 'string' ? data : JSON.stringify(data ?? '')), kind: text ? 'text' : 'omitted', ...(text ? { text } : {}) }
+}
+
+class SiteClient {
+    constructor(config, { site, transport = axios, cookieParser = null } = {}) {
+        this.config = config
+        this.site = site
+        this.transport = transport
+        this.cookieParser = cookieParser
+        this.cookies = cookieParser && config.cookie ? cookieParser(config.cookie) : new Map()
+        this.agent = config.proxy ? new HttpsProxyAgent(config.proxy) : undefined
+        this.diagnostics = []
+    }
+    cookieHeader() {
+        return [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; ')
+    }
+    close() {
+        this.agent?.destroy()
+    }
+    updateCookies(response) {
+        for (const item of response.headers?.['set-cookie'] || []) {
+            const first = item.split(';')[0]
+            const index = first.indexOf('=')
+            if (index < 1) continue
+            const name = first.slice(0, index).trim()
+            const value = first.slice(index + 1).trim()
+            if (COOKIE_NAME.test(name) && COOKIE_VALUE.test(value)) this.cookies.set(name, value)
+        }
+    }
+    async request(method, path, { body, headers = {}, params, statuses = [200], referer = this.site + '/' } = {}) {
+        const url = new URL(path, this.site)
+        if (url.origin !== this.site) throw new CheckinError('REQUEST_INVALID', '签到请求目标不受支持')
+        let response
+        try {
+            response = await this.transport.request({
+                method,
+                url: url.href,
+                data: body,
+                params,
+                headers: { 'User-Agent': USER_AGENT, Referer: referer, ...(this.cookieHeader() ? { Cookie: this.cookieHeader() } : {}), ...headers },
+                timeout: 30000,
+                maxRedirects: 0,
+                maxContentLength: 2 * 1024 * 1024,
+                proxy: false,
+                httpAgent: this.agent,
+                httpsAgent: this.agent,
+                validateStatus: () => true
+            })
+        } catch (error) {
+            throw new CheckinError('NETWORK', error.code === 'ECONNABORTED' ? '站点请求超时' : '无法连接签到站点')
+        }
+        this.updateCookies(response)
+        if (response.status >= 300 && response.status < 400) throw new CheckinError('SESSION_EXPIRED', '登录态已失效，请重新获取登录信息')
+        if (!statuses.includes(response.status)) throw new CheckinError('HTTP_ERROR', `站点返回 HTTP ${response.status}`)
+        return response
+    }
+    reserveTrace(method, path, contentType, fields = []) {
+        const url = new URL(path, this.site)
+        this.submissionTrace = { request: { method, url: url.origin + url.pathname, contentType, fields } }
+    }
+    finishTrace(response) {
+        this.submissionTrace.response = {
+            status: response.status,
+            location: response.headers?.location || null,
+            contentType: response.headers?.['content-type'] || null,
+            body: responseBody(response.data)
+        }
+    }
+}
+
+export function parseXsijishePage(html, account) {
+    if (typeof html !== 'string' || /<title>\s*Just a moment/i.test(html)) throw new CheckinError('ACCESS_BLOCKED', '司机社要求人机验证，请在浏览器登录后重新获取完整 Cookie')
+    if (!new RegExp(`class=["'][^"']*author[^"']*["'][^>]*>\\s*${escapeRegex(account)}\\s*</a>`, 'i').test(html)) {
+        throw new CheckinError('ACCOUNT_MISMATCH', '司机社 Cookie 与配置用户名不一致，或登录态已失效')
+    }
+    const unsigned = html.includes('您今天还没有签到')
+    const rank = html.match(/您的签到排名\s*[:：]\s*(\d+)/)?.[1]
+    if (unsigned === !!rank) throw new CheckinError('UNKNOWN_STATE', '未能确认司机社今日签到状态')
+    const formhash = unsigned ? html.match(/name=["']formhash["']\s+value=["']([a-f0-9]+)["']/i)?.[1] : null
+    if (unsigned && !formhash) throw new CheckinError('CSRF_MISSING', '未获取到司机社签到验证字段')
+    return { account, signed: !!rank, formhash, counters: rank ? { rank: Number(rank) } : null }
+}
+
+export class XsijisheClient extends SiteClient {
+    constructor(config, transport = axios) {
+        super(config, { site: XSIJISHE_SITE, transport, cookieParser: parseXsijisheCookie })
+    }
+    async page(initialize = false) {
+        if (initialize) {
+            const initial = await this.request('GET', '/k_misign-sign.html', { statuses: [200, 403] })
+            if (typeof initial.data === 'string' && /<title>\s*Just a moment/i.test(initial.data)) throw new CheckinError('ACCESS_BLOCKED', '司机社要求人机验证，请重新获取 Cookie')
+            await delay(2000)
+        }
+        return parseXsijishePage((await this.request('GET', '/k_misign-sign.html')).data, this.config.account)
+    }
+    async inspect() {
+        const { account, signed, counters } = await this.page(true)
+        return { account, signed, counters }
+    }
+    async execute({ beforePost }) {
+        const before = await this.page(true)
+        if (before.signed) return { status: 'skipped', message: '司机社今日已签到', checkinPosts: 0, before: before.counters }
+        await beforePost()
+        const path = `/plugin.php?id=k_misign:sign&operation=qiandao&formhash=${encodeURIComponent(before.formhash)}&format=empty&inajax=1&ajaxtarget=JD_sign`
+        this.reserveTrace('GET', path, 'none', ['id', 'operation', 'formhash', 'format', 'inajax', 'ajaxtarget'])
+        const submitted = await this.request('GET', path, { referer: XSIJISHE_SITE + '/k_misign-sign.html' })
+        this.finishTrace(submitted)
+        const after = await this.page(false)
+        if (!after.signed) throw new CheckinError('UNCONFIRMED', '司机社签到请求已发送，但回查未确认成功')
+        return { status: 'success', message: `司机社签到成功，排名 ${after.counters.rank}`, checkinPosts: 1, before: before.counters, after: after.counters }
+    }
+}
+
+export function parseWnflbPage(html, account) {
+    if (typeof html !== 'string' || /您尚未登录，无法进行此操作|member\.php\?mod=logging/i.test(html)) throw new CheckinError('SESSION_EXPIRED', '万能福利吧登录态已失效，请重新获取 Cookie')
+    const formhash = html.match(/formhash=([a-z0-9]+)/i)?.[1]
+    const unsigned = html.includes('今天签到了吗？')
+    const total = html.match(/累计签到[\s\S]{0,120}?([0-9]+)/)?.[1]
+    const days = html.match(/已连续签到[\s\S]{0,120}?([0-9]+)/)?.[1]
+    if (!unsigned && (!total || !days)) throw new CheckinError('UNKNOWN_STATE', '未能确认万能福利吧今日签到状态')
+    if (unsigned && !formhash) throw new CheckinError('CSRF_MISSING', '未获取到万能福利吧签到验证字段')
+    return { account, signed: !unsigned, formhash, counters: total && days ? { lxtdays: Number(total), lxdays: Number(days) } : null }
+}
+
+export class WnflbClient extends SiteClient {
+    constructor(config, transport = axios) {
+        super(config, { site: WNFLB_SITE, transport, cookieParser: parseWnflbCookie })
+    }
+    async page() {
+        return parseWnflbPage((await this.request('GET', '/plugin.php?id=fx_checkin%3Alist')).data, this.config.account)
+    }
+    async inspect() {
+        const { account, signed, counters } = await this.page()
+        return { account, signed, counters }
+    }
+    async execute({ beforePost }) {
+        const before = await this.page()
+        if (before.signed) return { status: 'skipped', message: '万能福利吧今日已签到', checkinPosts: 0, before: before.counters }
+        await beforePost()
+        const path = `/plugin.php?id=fx_checkin%3Acheckin&formhash=${encodeURIComponent(before.formhash)}&${encodeURIComponent(before.formhash)}=&infloat=yes&handlekey=fx_checkin&inajax=1&ajaxtarget=fwin_content_fx_checkin`
+        this.reserveTrace('GET', path, 'none', ['id', 'formhash', 'infloat', 'handlekey', 'inajax', 'ajaxtarget'])
+        const submitted = await this.request('GET', path, { referer: WNFLB_SITE + '/plugin.php?id=fx_checkin%3Alist' })
+        this.finishTrace(submitted)
+        const after = await this.page()
+        if (!after.signed) throw new CheckinError('UNCONFIRMED', '万能福利吧签到请求已发送，但回查未确认成功')
+        return { status: 'success', message: `万能福利吧签到成功，累计 ${after.counters.lxtdays} 天`, checkinPosts: 1, before: before.counters, after: after.counters }
+    }
+}
+
+function missionData(data) {
+    const object = typeof data === 'string' ? (() => { try { return JSON.parse(data) } catch { return null } })() : data
+    const candidates = [object, object?.data, object?.mission, object?.data?.mission]
+    const value = candidates.find((item) => item && typeof item === 'object' && ('date' in item || 'credit' in item || 'my_credit' in item))
+    if (!value) return null
+    return { date: String(value.date || ''), credit: Number(value.credit), total: Number(value.my_credit) }
+}
+
+export class VrmooClient extends SiteClient {
+    constructor(config, transport = axios) {
+        super(config, { site: VRMOO_SITE, transport })
+    }
+    async login() {
+        const body = new URLSearchParams({ username: this.config.account, password: this.config.password }).toString()
+        const response = await this.request('POST', '/wp-json/jwt-auth/v1/token', { body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })
+        const token = response.data?.token
+        if (typeof token !== 'string' || token.length < 20 || token.length > 8192) throw new CheckinError('LOGIN_FAILED', 'VR魔趣网账号密码登录失败')
+        this.token = token
+        return { account: this.config.account, displayName: response.data?.name || response.data?.user_display_name || this.config.account }
+    }
+    async mission(path) {
+        if (!this.token) await this.login()
+        return this.request('POST', path, { headers: { Authorization: `Bearer ${this.token}` } })
+    }
+    async state() {
+        const response = await this.mission('/wp-json/b2/v1/getUserMission')
+        const mission = missionData(response.data)
+        if (!mission) throw new CheckinError('UNKNOWN_STATE', '未能读取 VR魔趣网签到状态')
+        const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
+        return { account: this.config.account, signed: mission.date.includes(today), counters: null, mission }
+    }
+    async inspect() {
+        const { account, signed, counters } = await this.state()
+        return { account, signed, counters }
+    }
+    async execute({ beforePost }) {
+        const before = await this.state()
+        if (before.signed) return { status: 'skipped', message: 'VR魔趣网今日已签到', checkinPosts: 0 }
+        await beforePost()
+        this.reserveTrace('POST', '/wp-json/b2/v1/userMission', 'none', [])
+        const submitted = await this.mission('/wp-json/b2/v1/userMission')
+        this.finishTrace(submitted)
+        const after = await this.state()
+        if (!after.signed) throw new CheckinError('UNCONFIRMED', 'VR魔趣网签到请求已发送，但回查未确认成功')
+        const reward = Number.isFinite(after.mission.credit) ? `，获得 ${after.mission.credit} 积分` : ''
+        return { status: 'success', message: `VR魔趣网签到成功${reward}`, checkinPosts: 1 }
+    }
+}
+
+function parseVrwanbaBalance(html, account) {
+    if (typeof html !== 'string' || /\/user-sign|登录后可见|name=["']log["']/i.test(html)) throw new CheckinError('SESSION_EXPIRED', 'VR玩吧登录态已失效，请重新获取 Cookie')
+    const points = html.match(/<div class=["']flex jsb["']><span class=["'][^"']*c-yellow[^"']*["']>(\d+)/i)?.[1]
+    if (!points) throw new CheckinError('UNKNOWN_STATE', '未能读取 VR玩吧积分页面')
+    return { account, signed: false, counters: null, points: Number(points) }
+}
+
+export class VrwanbaClient extends SiteClient {
+    constructor(config, transport = axios) {
+        super(config, { site: VRWANBA_SITE, transport, cookieParser: parseVrwanbaCookie })
+    }
+    async balance() {
+        return parseVrwanbaBalance((await this.request('GET', '/user/balance')).data, this.config.account)
+    }
+    async inspect() {
+        const { account, signed, counters } = await this.balance()
+        return { account, signed, counters }
+    }
+    async execute({ beforePost }) {
+        const before = await this.balance()
+        await beforePost()
+        const body = new URLSearchParams({ action: 'user_checkin' }).toString()
+        this.reserveTrace('POST', '/wp-admin/admin-ajax.php', 'application/x-www-form-urlencoded', ['action'])
+        const submitted = await this.request('POST', '/wp-admin/admin-ajax.php', { body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' } })
+        this.finishTrace(submitted)
+        const message = String(submitted.data?.msg || submitted.data?.data?.msg || '')
+        if (!message || /登录|失效|错误|失败|验证|频繁/.test(message)) throw new CheckinError('UNCONFIRMED', 'VR玩吧未返回可识别的签到结果')
+        const after = await this.balance()
+        return { status: 'success', message: `VR玩吧：${message.slice(0, 120)}，当前积分 ${after.points}`, checkinPosts: 1 }
+    }
+}

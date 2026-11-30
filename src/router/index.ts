@@ -50,6 +50,34 @@ const router = createRouter({
             meta: { title: 'FNAT 签到', breadcrumbParent: 'checkin' }
         },
         {
+            path: '/checkin/xsijishe',
+            name: 'checkin-xsijishe',
+            component: () => import('@/views/CheckinConfig.vue'),
+            props: { provider: 'xsijishe' },
+            meta: { title: '司机社签到', breadcrumbParent: 'checkin' }
+        },
+        {
+            path: '/checkin/wnflb',
+            name: 'checkin-wnflb',
+            component: () => import('@/views/CheckinConfig.vue'),
+            props: { provider: 'wnflb' },
+            meta: { title: '万能福利吧签到', breadcrumbParent: 'checkin' }
+        },
+        {
+            path: '/checkin/vrmoo',
+            name: 'checkin-vrmoo',
+            component: () => import('@/views/CheckinConfig.vue'),
+            props: { provider: 'vrmoo' },
+            meta: { title: 'VR魔趣网签到', breadcrumbParent: 'checkin' }
+        },
+        {
+            path: '/checkin/vrwanba',
+            name: 'checkin-vrwanba',
+            component: () => import('@/views/CheckinConfig.vue'),
+            props: { provider: 'vrwanba' },
+            meta: { title: 'VR玩吧签到', breadcrumbParent: 'checkin' }
+        },
+        {
             path: '/dxlzz',
             name: 'dxlzz',
             component: () => import('@/views/SaveFileEditDxlzz.vue'),

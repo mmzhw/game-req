@@ -33,7 +33,7 @@
                             <h2>{{ siteName }}</h2>
                             <a :href="signPage" target="_blank" rel="noreferrer">打开站点 ↗</a>
                         </div>
-                        <el-tag effect="plain">{{ isFnat && form.authMode === 'password' ? '账号密码登录' : 'Cookie 登录' }}</el-tag>
+                        <el-tag effect="plain">{{ usesPassword ? '账号密码登录' : 'Cookie 登录' }}</el-tag>
                     </div>
                 </template>
                 <el-form label-position="top" @submit.prevent="save">
@@ -60,16 +60,16 @@
                         </el-form-item>
                     </div>
                     <el-form-item label="站点用户名">
-                        <el-input v-model="form.account" :placeholder="isFnat && form.authMode === 'password' ? 'FNAT 登录用户名' : '需与 Cookie 对应的账号一致'" maxlength="64" />
+                        <el-input v-model="form.account" :placeholder="usesPassword ? `${siteName}登录账号或邮箱` : '需与 Cookie 对应的账号一致'" maxlength="64" />
                     </el-form-item>
-                    <el-form-item v-if="isFnat" label="登录方式">
+                    <el-form-item v-if="supportsPassword && !passwordOnly" label="登录方式">
                         <el-radio-group v-model="form.authMode">
                             <el-radio-button value="cookie">Cookie / token</el-radio-button>
                             <el-radio-button value="password">账号密码</el-radio-button>
                         </el-radio-group>
                         <p class="field-help">两种方式可独立使用。账号密码模式无需预先配置 Cookie，首次执行时会自动登录并保存会话。</p>
                     </el-form-item>
-                    <el-form-item v-if="!isFnat || form.authMode === 'cookie'">
+                    <el-form-item v-if="!usesPassword">
                         <template #label>
                             <div class="cookie-label">
                                 <span>Cookie <el-tag v-if="state?.config.hasCookie" size="small" type="success">已保存</el-tag></span>
@@ -81,20 +81,22 @@
                         <el-button link type="primary" @click="helperDialog = true">获取插件没有反应？查看设置方法</el-button>
                         <p class="field-help" v-if="state?.config.credentialsUpdatedAt">上次更新：{{ formatTime(state.config.credentialsUpdatedAt) }}</p>
                     </el-form-item>
-                    <template v-if="isFnat && form.authMode === 'password'">
-                        <el-form-item label="FNAT 登录密码">
-                            <el-input v-model="form.password" type="password" show-password autocomplete="new-password" :placeholder="state?.config.hasPassword ? '密码已保存，留空会保留' : '输入 FNAT 登录密码'" />
+                    <template v-if="usesPassword">
+                        <el-form-item :label="`${siteName}登录密码`">
+                            <el-input v-model="form.password" type="password" show-password autocomplete="new-password" :placeholder="state?.config.hasPassword ? '密码已保存，留空会保留' : `输入${siteName}登录密码`" />
                             <p class="field-help">无需填写 Cookie；密码只保存在后台签到数据目录，状态接口和执行记录不会返回原文。</p>
                         </el-form-item>
-                        <el-alert title="FNAT 当前会把 HTTPS 登录地址重定向到 HTTP，自动登录时账号密码可能以明文经过网络。" type="warning" :closable="false" show-icon class="login-warning" />
-                        <el-checkbox v-model="form.allowInsecureLogin" class="risk-confirm">我确认并允许通过 FNAT 当前的 HTTP 登录入口自动登录</el-checkbox>
+                        <template v-if="requiresInsecureLogin">
+                            <el-alert title="FNAT 当前会把 HTTPS 登录地址重定向到 HTTP，自动登录时账号密码可能以明文经过网络。" type="warning" :closable="false" show-icon class="login-warning" />
+                            <el-checkbox v-model="form.allowInsecureLogin" class="risk-confirm">我确认并允许通过 FNAT 当前的 HTTP 登录入口自动登录</el-checkbox>
+                        </template>
                     </template>
                     <el-collapse class="advanced-settings">
                         <el-collapse-item title="网络与首次配置" name="network">
                             <el-form-item label="代理地址（留空直连）">
                                 <el-input v-model="form.proxy" placeholder="例如 http://192.168.0.150:7890" />
                             </el-form-item>
-                            <el-form-item v-if="!isFnat" label="站点浏览器标识">
+                            <el-form-item v-if="requiresFingerprint" label="站点浏览器标识">
                                 <el-input v-model="form.fingerprint" type="password" show-password :placeholder="state?.config.hasFingerprint ? '已保存，日常更新 Cookie 无需修改' : '首次配置时填写站点标识'" />
                                 <p class="field-help">首次验证时已保存；更新 Cookie 时会继续保留。</p>
                             </el-form-item>
@@ -105,7 +107,7 @@
                         <el-button :loading="inspecting" :disabled="!state?.config.credentialsReady || state?.runtime.running" @click="inspect">检查登录态</el-button>
                         <el-button :loading="running" :disabled="!state?.config.credentialsReady || state?.runtime.todayClaimed || state?.runtime.running || drawing" @click="run()">{{ state?.runtime.retryAvailable ? '立即重试' : '立即签到' }}</el-button>
                     </div>
-                    <p class="field-help guard-note">{{ isFnat ? '每天最多执行一次；失败或结果不明时不自动重试。' : '每天最多提交一次；提交前失败可手动重试，自动签到开启时会在下一个整点重试。' }}检查登录态不会签到。</p>
+                    <p class="field-help guard-note">{{ provider === 'laowang' ? '每天最多提交一次；提交前失败可手动重试，自动签到开启时会在下一个整点重试。' : '每天最多执行一次；失败或结果不明时不自动重试。' }}检查登录态不会签到。</p>
                     <template v-if="isFnat && state?.lottery">
                         <el-divider />
                         <el-form-item label="自动免费抽奖（随签到计划执行）">
@@ -113,7 +115,7 @@
                         </el-form-item>
                         <el-button :loading="drawing" :disabled="!state.config.credentialsReady || state.runtime.running || state.lottery.todayClaimed || running" @click="run(true)">立即免费抽奖</el-button>
                     </template>
-                    <el-alert v-if="inspection" :type="inspection.signed ? 'success' : 'info'" :title="inspection.account + ' · ' + (inspection.signed ? '今日已签到' : '登录有效，今日尚未签到') + (inspection.counters ? ' · 累计 ' + inspection.counters.lxtdays + ' 天' : '')" :closable="false" show-icon />
+                    <el-alert v-if="inspection" :type="inspection.signed ? 'success' : 'info'" :title="inspection.account + ' · ' + (inspection.signed ? '今日已签到' : '登录有效，今日尚未签到') + (inspection.counters ? ' · ' + counterSummary(inspection.counters) : '')" :closable="false" show-icon />
                 </el-form>
             </el-card>
 
@@ -136,13 +138,7 @@
                     <p class="record-message">{{ record.message }}</p>
                     <div class="counters" v-if="record.after">
                         <span class="detail-label">站点回查</span>
-                        <span
-                            >累计 <b>{{ record.after.lxtdays }}</b> 天</span
-                        ><span
-                            >连续 <b>{{ record.after.lxdays }}</b> 天</span
-                        ><span v-if="record.status === 'success'"
-                            >奖励 <b>{{ record.after.lxreward }}</b></span
-                        >
+                        <span>{{ counterSummary(record.after, record.before) }}</span>
                     </div>
                     <p class="record-meta">{{ sourceLabel(record.source) }} · {{ formatTime(record.finishedAt || record.startedAt) }} · 签到提交 {{ record.checkinPosts }} 次</p>
                 </div>
@@ -212,13 +208,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { CopyDocument, Tickets } from '@element-plus/icons-vue'
 import ScrollDialog from '@/components/ScrollDialog.vue'
 import { adminFetch } from '@/utils/admin-api'
 
-type Counters = { lxtdays: number; lxdays: number; lxreward: number; lxlevel: number }
+type Counters = { lxtdays?: number; lxdays?: number; lxreward?: number; lxlevel?: number; rank?: number; points?: number }
 type PlatformRequest = { method: string; url: string; contentType: string; fields: string[] }
 type ResponseBody = { bytes: number; kind: 'empty' | 'text' | 'omitted'; text?: string; truncated?: boolean }
 type PlatformResponse = { status: number; location: string | null; contentType: string | null; body: ResponseBody }
@@ -228,10 +224,27 @@ type RunRecord = { date: string; account: string; source: string; status: string
 type ScheduleMode = 'fixed' | 'random'
 type AuthMode = 'cookie' | 'password'
 type CheckinState = { config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; account: string; authMode?: AuthMode; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string }; runtime: { running: boolean; serverTime: string; nextRunAt: string | null; todayClaimed: boolean; retryAvailable?: boolean; nextIsRetry?: boolean }; records: RunRecord[]; lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] } }
-const props = defineProps<{ provider?: 'fnat' }>()
-const isFnat = computed(() => props.provider === 'fnat')
-const siteName = computed(() => isFnat.value ? 'FNAT' : '老王论坛')
-const signPage = computed(() => isFnat.value ? 'https://frp.fnat.cc/console/Sign' : 'https://laowang.vip/plugin.php?id=k_misign:sign')
+type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'vrwanba'
+type ProviderConfig = { name: string; page: string; supportsPassword?: boolean; passwordOnly?: boolean; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; cookieCheck?: (data: Record<string, unknown>) => boolean; cookieFilter?: (key: string) => boolean }
+const providers: Record<Provider, ProviderConfig> = {
+    laowang: { name: '老王论坛', page: 'https://laowang.vip/plugin.php?id=k_misign:sign', requiresFingerprint: true, cookieCheck: (data) => !!data.X9wU_2132_auth && !!data.X9wU_2132_saltkey },
+    fnat: { name: 'FNAT', page: 'https://frp.fnat.cc/console/Sign', supportsPassword: true, requiresInsecureLogin: true, cookieCheck: (data) => !!data.PHPSESSID, cookieFilter: (key) => key === 'PHPSESSID' },
+    xsijishe: { name: '司机社', page: 'https://xsijishe.net/k_misign-sign.html', cookieCheck: (data) => !!data.SgL6_2132_auth && !!data.SgL6_2132_saltkey },
+    wnflb: { name: '万能福利吧', page: 'https://www.wnflb2023.com/plugin.php?id=fx_checkin:list', cookieCheck: (data) => Object.keys(data).some((key) => key.endsWith('_auth') && !!data[key.slice(0, -5) + '_saltkey']) },
+    vrmoo: { name: 'VR魔趣网', page: 'https://www.vrmoo.net', supportsPassword: true, passwordOnly: true },
+    vrwanba: { name: 'VR玩吧', page: 'https://www.vrwanba.com', cookieCheck: (data) => Object.keys(data).some((key) => key.startsWith('wordpress_logged_in_')) }
+}
+const props = withDefaults(defineProps<{ provider?: Provider }>(), { provider: 'laowang' })
+const provider = computed(() => props.provider)
+const providerConfig = computed(() => providers[provider.value])
+const isFnat = computed(() => provider.value === 'fnat')
+const supportsPassword = computed(() => providerConfig.value.supportsPassword === true)
+const passwordOnly = computed(() => providerConfig.value.passwordOnly === true)
+const usesPassword = computed(() => passwordOnly.value || (supportsPassword.value && form.authMode === 'password'))
+const requiresInsecureLogin = computed(() => providerConfig.value.requiresInsecureLogin === true)
+const requiresFingerprint = computed(() => providerConfig.value.requiresFingerprint === true)
+const siteName = computed(() => providerConfig.value.name)
+const signPage = computed(() => providerConfig.value.page)
 const state = ref<CheckinState | null>(null)
 const loading = ref(true),
     refreshing = ref(false),
@@ -242,7 +255,7 @@ const loading = ref(true),
 const error = ref(''),
     helperDialog = ref(false),
     helperReady = ref(false)
-const inspection = ref<{ account: string; signed: boolean; counters: Pick<Counters, 'lxtdays'> | null } | null>(null)
+const inspection = ref<{ account: string; signed: boolean; counters: Counters | null } | null>(null)
 const requestDialog = ref(false)
 const inspectionDialog = ref(false)
 const inspectionFailure = ref('')
@@ -273,16 +286,14 @@ const diagnosticSections = computed(() => {
         sections.push({ title: '平台请求详情', text: status + (record.checkinPosts ? '这条记录未保存请求地址、表单或响应正文。' : `没有记录到最终${selectedAction.value}提交。`) })
     }
     const after = record.after
-    if (after) {
-        const change = (key: keyof Counters) => (record.before && String(record.before[key]) !== String(after[key]) ? record.before[key] + ' → ' : '') + after[key]
-        sections.push({ title: '站点回查', text: ['累计：' + change('lxtdays') + ' 天', '连续：' + change('lxdays') + ' 天', '站点奖励值：' + change('lxreward')].join('\n') })
-    }
+    if (after) sections.push({ title: '站点回查', text: counterSummary(after, record.before) })
     return sections
 })
 let timer: ReturnType<typeof setInterval> | undefined
 let awaitingCookieUntil = 0
 async function api(route: string, body?: unknown, method = 'POST') {
-    const response = await adminFetch('/api/checkin' + (isFnat.value ? '/fnat' : '') + route, { method: body === undefined && route === '' ? 'GET' : method, headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined, body: body === undefined ? undefined : JSON.stringify(body) })
+    const suffix = provider.value === 'laowang' ? '' : '/' + provider.value
+    const response = await adminFetch('/api/checkin' + suffix + route, { method: body === undefined && route === '' ? 'GET' : method, headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined, body: body === undefined ? undefined : JSON.stringify(body) })
     const value = await response.json()
     if (!response.ok) throw Object.assign(new Error(value.error || '请求失败，请确认后台服务已启动'), { code: value.code, diagnostic: value.diagnostic })
     return value
@@ -315,6 +326,21 @@ function formatResponseBody(body: ResponseBody) {
     if (body.kind === 'omitted') return '（响应格式、大小或内容不适合记录，未保存正文）'
     return (body.text || '') + (body.truncated ? '\n…（预览已截断）' : '')
 }
+function counterSummary(value: Counters, before?: Counters) {
+    const items: Array<[keyof Counters, string, string]> = [
+        ['lxtdays', '累计', '天'],
+        ['lxdays', '连续', '天'],
+        ['lxreward', '奖励', ''],
+        ['rank', '排名', ''],
+        ['points', '积分', '']
+    ]
+    return items.filter(([key]) => value[key] != null).map(([key, label, unit]) => {
+        const current = value[key]
+        const previous = before?.[key]
+        const change = previous != null && previous !== current ? `${previous} → ` : ''
+        return `${label}：${change}${current}${unit}`
+    }).join(' · ') || '状态已确认'
+}
 function formatStep(step: DiagnosticStep) {
     const names: Record<string, string> = { initial_state: '检查登录和签到状态', verification_page: '加载验证页面', verification_resources: '加载验证资源', verification_image: '加载验证图片', verification_check: '本地检查验证数据', verification_result: '站点验证', submit: '提交签到', readback: '回查签到状态' }
     return [formatTime(step.startedAt), names[step.name] || step.name, step.outcome === 'ok' ? '已完成' : '失败', step.httpStatus != null && 'HTTP ' + step.httpStatus, step.code, step.durationMs + ' ms'].filter(Boolean).join(' · ')
@@ -343,7 +369,10 @@ async function copyDiagnosticText(text: string, input: HTMLTextAreaElement | nul
 async function refresh(initial = false, quiet = false) {
     if (!quiet) refreshing.value = true
     try {
-        state.value = await api('')
+        const requestedProvider = provider.value
+        const nextState = await api('')
+        if (requestedProvider !== provider.value) return
+        state.value = nextState
         if (initial && state.value) {
             const { enabled, time, scheduleMode = 'fixed', randomStart = '08:00', randomEnd = '10:00', account, authMode = 'cookie', allowInsecureLogin = false, proxy } = state.value.config
             Object.assign(form, { enabled, time, scheduleMode, randomStart, randomEnd, account, authMode, allowInsecureLogin, proxy, lotteryEnabled: state.value.lottery?.enabled ?? false })
@@ -360,8 +389,8 @@ async function refresh(initial = false, quiet = false) {
 async function save() {
     saving.value = true
     try {
-        const credentials = isFnat.value && form.authMode === 'password'
-            ? { cookie: '', password: form.password }
+        const credentials = usesPassword.value
+            ? { cookie: '', password: form.password, authMode: 'password' }
             : { cookie: form.cookie, password: '' }
         state.value = await api('/config', { ...form, ...credentials, fingerprint: form.fingerprint || undefined }, 'PUT')
         form.lotteryEnabled = state.value?.lottery?.enabled ?? false
@@ -434,12 +463,12 @@ function receiveCookie(event: MessageEvent) {
     if (event.data?.info !== 'cookieRaw' || Date.now() > awaitingCookieUntil) return
     awaitingCookieUntil = 0
     const data = event.data.data
-    const required = isFnat.value ? ['PHPSESSID'] : ['X9wU_2132_auth', 'X9wU_2132_saltkey']
-    if (!data || typeof data !== 'object' || !required.every((name) => typeof data[name] === 'string' && data[name])) {
+    const config = providerConfig.value
+    if (!data || typeof data !== 'object' || !config.cookieCheck?.(data as Record<string, unknown>)) {
         ElMessage.error(`未获取到${siteName.value}的完整登录信息，请确认该站点已登录`)
         return
     }
-    const pairs = Object.entries(data).filter(([key]) => !isFnat.value || key === 'PHPSESSID')
+    const pairs = Object.entries(data).filter(([key]) => !config.cookieFilter || config.cookieFilter(key))
     if (!pairs.every(([key, value]) => /^[A-Za-z0-9_]+$/.test(key) && typeof value === 'string' && !/[;\r\n]/.test(value))) {
         ElMessage.error('插件返回的 Cookie 格式不正确')
         return
@@ -447,6 +476,14 @@ function receiveCookie(event: MessageEvent) {
     form.cookie = pairs.map(([key, value]) => key + '=' + value).join('; ')
     ElMessage.success(`已获取${siteName.value} Cookie，请点击保存配置`)
 }
+watch(provider, async () => {
+    state.value = null
+    inspection.value = null
+    error.value = ''
+    Object.assign(form, { authMode: passwordOnly.value ? 'password' : 'cookie', cookie: '', password: '', fingerprint: '', allowInsecureLogin: false })
+    loading.value = true
+    await refresh(true)
+})
 onMounted(async () => {
     window.addEventListener('message', receiveCookie)
     await refresh(true)

@@ -11,6 +11,19 @@ import { koaBody } from 'koa-body'
 import { WebSocketServer } from 'ws'
 import { CheckinService, registerCheckinRoutes } from './checkin/service.js'
 import { FnatClient, FNAT_SITE, parseFnatCookie } from './checkin/fnat.js'
+import {
+    VrmooClient,
+    VrwanbaClient,
+    WnflbClient,
+    XsijisheClient,
+    VRMOO_SITE,
+    VRWANBA_SITE,
+    WNFLB_SITE,
+    XSIJISHE_SITE,
+    parseVrwanbaCookie,
+    parseWnflbCookie,
+    parseXsijisheCookie
+} from './checkin/community-sites.js'
 import { ItemsRepository, registerItemsRoutes } from './items.js'
 import { GamesRepository, registerGameRoutes } from './games.js'
 import { AdminAuth } from './admin/auth.js'
@@ -27,12 +40,30 @@ const checkinDir = process.env.CHECKIN_DATA_DIR || path.join(dataDir, 'checkin')
 const auth = new AdminAuth(openDatabase(adminDatabaseFile))
 auth.register(router)
 const checkinService = await new CheckinService({ dataDir: checkinDir }).init()
-const fnatService = await new CheckinService({
-    dataDir: checkinDir,
-    site: { id: 'fnat', name: 'FNAT 内网穿透', url: FNAT_SITE, requiresFingerprint: false, parseCookie: parseFnatCookie, supportsLottery: true, supportsPassword: true },
-    clientFactory: (config) => new FnatClient(config)
-}).init()
-registerCheckinRoutes(router, checkinService, [fnatService])
+const checkinSites = [
+    {
+        site: { id: 'fnat', name: 'FNAT 内网穿透', url: FNAT_SITE, requiresFingerprint: false, parseCookie: parseFnatCookie, supportsLottery: true, supportsPassword: true, requiresInsecureLogin: true },
+        clientFactory: (config) => new FnatClient(config)
+    },
+    {
+        site: { id: 'xsijishe', name: '司机社', url: XSIJISHE_SITE, requiresFingerprint: false, parseCookie: parseXsijisheCookie },
+        clientFactory: (config) => new XsijisheClient(config)
+    },
+    {
+        site: { id: 'wnflb', name: '万能福利吧', url: WNFLB_SITE, requiresFingerprint: false, parseCookie: parseWnflbCookie },
+        clientFactory: (config) => new WnflbClient(config)
+    },
+    {
+        site: { id: 'vrmoo', name: 'VR魔趣网', url: VRMOO_SITE, requiresFingerprint: false, supportsPassword: true, passwordOnly: true, requiresInsecureLogin: false },
+        clientFactory: (config) => new VrmooClient(config)
+    },
+    {
+        site: { id: 'vrwanba', name: 'VR玩吧', url: VRWANBA_SITE, requiresFingerprint: false, parseCookie: parseVrwanbaCookie },
+        clientFactory: (config) => new VrwanbaClient(config)
+    }
+]
+const otherCheckinServices = await Promise.all(checkinSites.map((options) => new CheckinService({ dataDir: checkinDir, ...options }).init()))
+registerCheckinRoutes(router, checkinService, otherCheckinServices)
 const readBuildFile = (file) => JSON.parse(fs.readFileSync(new URL(file, import.meta.url), 'utf8'))
 const build = process.env.GAME_REQ_MANAGED_RELEASE === '1' ? readBuildFile('./.release.json') : { id: 'local' }
 registerUpdateRoutes(router, { root: process.cwd(), build })
@@ -424,7 +455,7 @@ websocketServer.on('connection', (ws) => {
 /* 开始监听/启动服务（指定3000端口与成功回调） */
 mainServer.listen(Number(process.env.GAME_REQ_PORT || 3000), process.env.GAME_REQ_HOST, () => {
     checkinService.start()
-    fnatService.start()
+    for (const service of otherCheckinServices) service.start()
     let port = mainServer.address().port
     if (hasCertFiles) {
         console.log('应用实例，访问地址为 https://localhost:' + port)
