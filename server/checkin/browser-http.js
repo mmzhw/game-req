@@ -43,7 +43,7 @@ export class BrowserHttpTransport {
         if (this.closed) throw Object.assign(new Error('browser transport is closed'), { code: 'TRANSPORT_CLOSED' })
         if (!this.sessionPromise) {
             this.sessionPromise = this.sessionFactory({
-                browser: 'chrome',
+                browser: 'chrome_144',
                 os: 'windows',
                 ...(this.proxy && !this.directFallback ? { proxy: this.proxy } : {}),
                 timeout: 30000

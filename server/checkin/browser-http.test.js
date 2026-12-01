@@ -37,7 +37,7 @@ test('browser transport keeps a Chrome session, proxy and cookie jar without exp
         headers: { 'User-Agent': 'must-not-override-profile', Cookie: 'auth=secret', Referer: 'https://forum.example/' },
         timeout: 1234
     })
-    assert.deepEqual(sessionOptions, { browser: 'chrome', os: 'windows', proxy: 'http://proxy.example:7890', timeout: 30000 })
+    assert.deepEqual(sessionOptions, { browser: 'chrome_144', os: 'windows', proxy: 'http://proxy.example:7890', timeout: 30000 })
     assert.equal(cookies.auth, 'secret')
     assert.equal(calls[0].url, 'https://forum.example/sign?page=1')
     assert.equal(calls[0].init.headers.has('user-agent'), false)
