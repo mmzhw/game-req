@@ -72,9 +72,13 @@ test('driver community reserves its single write and confirms by readback', asyn
 
 test('welfare client extracts formhash, reserves once, submits and confirms counters', async () => {
     const unsigned = '<a href="x?formhash=abc123">签到</a><p>今天签到了吗？</p>'
-    const signed = '<a href="member.php?mod=logging&amp;action=logout">退出</a><p>累计签到 <b>18</b></p><p>已连续签到 <b>5</b></p>'
+    const currentUnsigned = '<table><th>累计签到</th><td>0</td></table><a href="plugin.php?id=fx_checkin:checkin&formhash=abc123">签到</a><h5>我的签到</h5><span class="label">今天未签到</span><ul><li>连签:<span>1</span>天,累计:<span>1122</span>天</li></ul>'
+    const signed = '<a href="member.php?mod=logging&amp;action=logout">退出</a><script>window.chat={"loginUrl":"member.php?mod=logging&action=login"}</script><p>累计签到 <b>18</b></p><p>已连续签到 <b>5</b></p>'
+    const loggedOut = '<a href="member.php?mod=logging&amp;action=login">登录</a>'
     assert.equal(parseWnflbPage(unsigned, 'member').signed, false)
+    assert.deepEqual(parseWnflbPage(currentUnsigned, 'member'), { account: 'member', signed: false, formhash: 'abc123', counters: { lxtdays: 1122, lxdays: 1 } })
     assert.equal(parseWnflbPage(signed, 'member').signed, true)
+    assert.throws(() => parseWnflbPage(loggedOut, 'member'), { code: 'SESSION_EXPIRED' })
     const order = []
     let reads = 0
     const client = new WnflbClient({ account: 'member', cookie: wnCookie }, transport(async ({ method, url }) => {

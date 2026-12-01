@@ -216,14 +216,18 @@ export class XsijisheClient extends SiteClient {
 }
 
 export function parseWnflbPage(html, account) {
-    if (typeof html !== 'string' || /您尚未登录，无法进行此操作|member\.php\?mod=logging(?:&amp;|&)action=login/i.test(html)) throw new CheckinError('SESSION_EXPIRED', '万能福利吧登录态已失效，请重新获取 Cookie')
+    const loginControl = /<(?:a|form)\b[^>]*(?:href|action)=["'][^"']*member\.php\?mod=logging(?:&amp;|&)action=login\b/i
+    if (typeof html !== 'string' || /您尚未登录，无法进行此操作/i.test(html) || loginControl.test(html)) throw new CheckinError('SESSION_EXPIRED', '万能福利吧登录态已失效，请重新获取 Cookie')
     const formhash = html.match(/formhash=([a-z0-9]+)/i)?.[1]
-    const unsigned = html.includes('今天签到了吗？')
-    const total = html.match(/累计签到[\s\S]{0,120}?([0-9]+)/)?.[1]
-    const days = html.match(/已连续签到[\s\S]{0,120}?([0-9]+)/)?.[1]
-    if (!unsigned && (!total || !days)) throw new CheckinError('UNKNOWN_STATE', '未能确认万能福利吧今日签到状态')
+    const mine = html.match(/<h5>\s*我的签到\s*<\/h5>[\s\S]{0,1500}?<\/ul>/i)?.[0] || html
+    const unsigned = /今天未签到|今天签到了吗？/.test(mine)
+    const signedLabel = /(?:今天|今日)已签到/.test(mine)
+    const total = mine.match(/(?:累计签到|累计:)(?:\s|<[^>]+>)*(\d+)/)?.[1]
+    const days = mine.match(/(?:已连续签到|连签:)(?:\s|<[^>]+>)*(\d+)/)?.[1]
+    const signed = signedLabel || (!unsigned && !!total && !!days)
+    if (unsigned === signed) throw new CheckinError('UNKNOWN_STATE', '未能确认万能福利吧今日签到状态')
     if (unsigned && !formhash) throw new CheckinError('CSRF_MISSING', '未获取到万能福利吧签到验证字段')
-    return { account, signed: !unsigned, formhash, counters: total && days ? { lxtdays: Number(total), lxdays: Number(days) } : null }
+    return { account, signed, formhash, counters: total && days ? { lxtdays: Number(total), lxdays: Number(days) } : null }
 }
 
 export class WnflbClient extends SiteClient {
