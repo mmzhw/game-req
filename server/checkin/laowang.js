@@ -1,9 +1,9 @@
 import { Buffer } from 'node:buffer'
-import axios from 'axios'
 import sharp from 'sharp'
 import { HttpsProxyAgent } from 'https-proxy-agent'
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
+import { createBrowserHttpTransport } from './browser-http.js'
 
 export const SITE = 'https://laowang.vip'
 export const SIGN_PAGE = '/plugin.php?id=k_misign:sign'
@@ -172,16 +172,20 @@ export function buildPayload(offset, timestamp = Date.now()) {
 }
 
 export class LaowangClient {
-    constructor(config) {
+    constructor(config, transport = null) {
         this.config = config
         this.cookies = parseCookieHeader(config.cookie)
         this.agent = config.proxy ? new HttpsProxyAgent(config.proxy) : undefined
+        this.transport = transport || createBrowserHttpTransport({ origin: SITE, proxy: config.proxy })
         this.postSent = false
         this.submissionTrace = null
         this.diagnostics = []
     }
     cookieHeader() {
         return [...this.cookies].map(([k, v]) => k + '=' + v).join('; ')
+    }
+    connectionLabel() {
+        return this.transport?.connectionLabel?.() || (this.agent ? '代理' : '直连')
     }
     async step(name, task) {
         const started = Date.now()
@@ -217,7 +221,7 @@ export class LaowangClient {
         }
         let response
         try {
-            response = await axios({ url: url.href, method, data, signal: this.config.signal, proxy: false, httpsAgent: this.agent, timeout: 15000, maxRedirects: 0, responseType: 'arraybuffer', maxContentLength: 4 * 1024 * 1024, maxBodyLength: 32768, validateStatus: () => true, headers: { 'User-Agent': USER_AGENT, Accept: '*/*', Cookie: this.cookieHeader(), Referer: SITE + SIGN_PAGE, ...(method === 'POST' ? { Origin: SITE, 'Content-Type': contentType } : {}) } })
+            response = await this.transport.request({ url: url.href, method, data, signal: this.config.signal, timeout: 15000, maxRedirects: 0, responseType: 'arraybuffer', maxContentLength: 4 * 1024 * 1024, maxBodyLength: 32768, validateStatus: () => true, headers: { 'User-Agent': USER_AGENT, Accept: '*/*', Cookie: this.cookieHeader(), Referer: SITE + SIGN_PAGE, ...(method === 'POST' ? { Origin: SITE, 'Content-Type': contentType } : {}) } })
         } catch (error) {
             const networkError = new CheckinError('NETWORK', error.code === 'ECONNABORTED' ? '站点请求超时' : '站点网络连接失败（' + (error.code || 'UNKNOWN') + '）')
             if (final) this.submissionTrace.error = networkError.message
@@ -260,7 +264,7 @@ export class LaowangClient {
                     inspectionDiagnostic: {
                         stage: page?.status === 200 ? '解析登录状态' : '读取签到页面',
                         durationMs: Date.now() - started,
-                        connection: this.agent ? '代理' : '直连',
+                        connection: this.connectionLabel(),
                         upstreamStatus: page?.status ?? error.httpStatus,
                         cfRay: typeof ray === 'string' && /^[a-f0-9]{16,32}(?:-[A-Z]{3})?$/i.test(ray) ? ray : undefined
                     }
@@ -300,6 +304,7 @@ export class LaowangClient {
         throw new CheckinError('UNCONFIRMED', '已提交一次，但结果未确认；已停止重试，请查看站点状态')
     }
     close() {
+        this.transport?.close?.()
         this.agent?.destroy()
     }
 }

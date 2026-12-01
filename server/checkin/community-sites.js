@@ -2,6 +2,7 @@ import axios from 'axios'
 import { Buffer } from 'node:buffer'
 import { HttpsProxyAgent } from 'https-proxy-agent'
 import { CheckinError } from './laowang.js'
+import { createBrowserHttpTransport } from './browser-http.js'
 
 export const XSIJISHE_SITE = 'https://xsijishe.net'
 export const WNFLB_SITE = 'https://www.wnflb2023.com'
@@ -79,7 +80,11 @@ class SiteClient {
         return [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; ')
     }
     close() {
+        this.transport?.close?.()
         this.agent?.destroy()
+    }
+    connectionLabel() {
+        return this.transport?.connectionLabel?.() || (this.agent ? '代理' : '直连')
     }
     async step(name, task) {
         const started = Date.now()
@@ -94,7 +99,7 @@ class SiteClient {
                 error.inspectionDiagnostic = {
                     stage: name,
                     durationMs: diagnostic.durationMs,
-                    connection: this.agent ? '代理' : '直连',
+                    connection: this.connectionLabel(),
                     ...(diagnostic.httpStatus ? { upstreamStatus: diagnostic.httpStatus } : {})
                 }
             }
@@ -171,14 +176,18 @@ export function parseXsijishePage(html, account) {
 }
 
 export class XsijisheClient extends SiteClient {
-    constructor(config, transport = axios) {
-        super(config, { site: XSIJISHE_SITE, transport, cookieParser: parseXsijisheCookie })
+    constructor(config, transport = null) {
+        super(config, { site: XSIJISHE_SITE, transport: transport || createBrowserHttpTransport({ origin: XSIJISHE_SITE, proxy: config.proxy }), cookieParser: parseXsijisheCookie })
     }
     async page(initialize = false) {
         if (initialize) {
             await this.step('初始化司机社会话', async () => {
                 const initial = await this.request('GET', '/k_misign-sign.html', { statuses: [200, 403] })
-                if (typeof initial.data === 'string' && /<title>\s*Just a moment/i.test(initial.data)) throw new CheckinError('ACCESS_BLOCKED', '司机社要求人机验证，请重新获取 Cookie')
+                if (initial.status === 403 || (typeof initial.data === 'string' && /<title>\s*Just a moment/i.test(initial.data))) {
+                    const error = new CheckinError('ACCESS_BLOCKED', '司机社要求人机验证，请重新获取 Cookie')
+                    if (initial.status === 403) error.httpStatus = 403
+                    throw error
+                }
                 return initial
             })
             await delay(2000)
@@ -218,8 +227,8 @@ export function parseWnflbPage(html, account) {
 }
 
 export class WnflbClient extends SiteClient {
-    constructor(config, transport = axios) {
-        super(config, { site: WNFLB_SITE, transport, cookieParser: parseWnflbCookie })
+    constructor(config, transport = null) {
+        super(config, { site: WNFLB_SITE, transport: transport || createBrowserHttpTransport({ origin: WNFLB_SITE, proxy: config.proxy }), cookieParser: parseWnflbCookie })
     }
     async page() {
         return this.step('读取万能福利吧签到状态', async () => {

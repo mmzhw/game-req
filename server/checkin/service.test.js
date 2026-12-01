@@ -214,7 +214,7 @@ test('unknown POST outcome stays locked across restarts', async (t) => {
 test('final request trace records the actual redirect and empty body without credentials', async (t) => {
     const action = '/plugin.php?id=k_misign:sign&operation=qiandao&formhash=secret987'
     const data = new URLSearchParams({ 'clicaptcha-submit-info': 'private-test-verification', fingerprint }).toString()
-    const client = new LaowangClient({ cookie, fingerprint })
+    const client = new LaowangClient({ cookie, fingerprint }, axios)
     const originalAdapter = axios.defaults.adapter
     t.after(() => {
         axios.defaults.adapter = originalAdapter
@@ -252,7 +252,7 @@ test('blocked submission persists sanitized response and step diagnostics across
     })
     const { service, dataDir, clock } = await fixture(t)
     service.clientFactory = (config) => {
-        const client = new LaowangClient(config)
+        const client = new LaowangClient(config, axios)
         client.execute = async ({ beforePost }) => {
             await beforePost()
             await client.step('submit', () => client.request(action, { method: 'POST', data: 'fingerprint=' + fingerprint, final: true }))
@@ -294,8 +294,8 @@ test('final request trace distinguishes a timeout from a response and omits HTML
     t.after(() => {
         axios.defaults.adapter = originalAdapter
     })
-    const timeoutClient = new LaowangClient({ cookie, fingerprint })
-    const htmlClient = new LaowangClient({ cookie, fingerprint })
+    const timeoutClient = new LaowangClient({ cookie, fingerprint }, axios)
+    const htmlClient = new LaowangClient({ cookie, fingerprint }, axios)
     t.after(() => {
         timeoutClient.close()
         htmlClient.close()

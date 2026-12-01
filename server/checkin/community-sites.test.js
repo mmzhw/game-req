@@ -41,6 +41,16 @@ test('driver community page parser fails closed and checks the configured accoun
     assert.throws(() => parseXsijishePage('<title>Just a moment...</title>', 'driver'), { code: 'ACCESS_BLOCKED' })
 })
 
+test('driver community maps an initialization HTTP 403 to a human-verification error', async () => {
+    const client = new XsijisheClient({ account: 'driver', cookie: xsCookie }, transport(async () => ({ status: 403, headers: { 'cf-ray': 'test-ray' }, data: '' })))
+    await assert.rejects(() => client.inspect(), (error) => {
+        assert.equal(error.code, 'ACCESS_BLOCKED')
+        assert.equal(error.inspectionDiagnostic.stage, '初始化司机社会话')
+        assert.equal(error.inspectionDiagnostic.upstreamStatus, 403)
+        return true
+    })
+})
+
 test('driver community reserves its single write and confirms by readback', async () => {
     const client = new XsijisheClient({ account: 'driver', cookie: xsCookie })
     const pages = [
