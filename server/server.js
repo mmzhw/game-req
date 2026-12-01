@@ -46,7 +46,7 @@ const checkinSites = [
         clientFactory: (config) => new FnatClient(config)
     },
     {
-        site: { id: 'xsijishe', name: '司机社', url: XSIJISHE_SITE, requiresFingerprint: false, parseCookie: parseXsijisheCookie, supportsQdFallback: true },
+        site: { id: 'xsijishe', name: '司机社', url: XSIJISHE_SITE, requiresFingerprint: false, parseCookie: parseXsijisheCookie },
         clientFactory: (config) => new XsijisheClient(config)
     },
     {

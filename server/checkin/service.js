@@ -43,7 +43,7 @@ export function recordName(account, date) {
         '.json'
     )
 }
-const defaults = { enabled: false, time: '08:00', scheduleMode: 'fixed', randomStart: '08:00', randomEnd: '10:00', scheduleSeed: '', timeZone: TIME_ZONE, account: 'mmzhw51', authMode: 'cookie', cookie: '', password: '', allowInsecureLogin: false, fingerprint: '', proxy: '', qdFallbackEnabled: false, qdUrl: '', qdTaskId: '', qdEmail: '', qdPassword: '', activatedAt: null, credentialsUpdatedAt: null }
+const defaults = { enabled: false, time: '08:00', scheduleMode: 'fixed', randomStart: '08:00', randomEnd: '10:00', scheduleSeed: '', timeZone: TIME_ZONE, account: 'mmzhw51', authMode: 'cookie', cookie: '', password: '', allowInsecureLogin: false, fingerprint: '', proxy: '', activatedAt: null, credentialsUpdatedAt: null }
 const DEFAULT_EXECUTION_TIMEOUT_MS = 180000
 function withDeadline(task, timeoutMs, abort) {
     let timer
@@ -107,7 +107,14 @@ export class CheckinService {
         await fs.mkdir(this.runsDir, { recursive: true, mode: 0o700 })
         if (this.drawsDir) await fs.mkdir(this.drawsDir, { recursive: true, mode: 0o700 })
         try {
-            this.config = { ...defaults, ...JSON.parse(await fs.readFile(this.configFile, 'utf8')) }
+            const saved = JSON.parse(await fs.readFile(this.configFile, 'utf8'))
+            const obsoleteQdKeys = ['qdFallbackEnabled', 'qdUrl', 'qdTaskId', 'qdEmail', 'qdPassword']
+            const purgeQdFallback = this.site.id === 'xsijishe' && obsoleteQdKeys.some((key) => Object.hasOwn(saved, key))
+            if (purgeQdFallback) {
+                for (const key of obsoleteQdKeys) delete saved[key]
+            }
+            this.config = { ...defaults, ...saved }
+            if (purgeQdFallback) await atomicWrite(this.configFile, this.config)
         } catch (error) {
             if (error.code !== 'ENOENT') throw error
         }
@@ -117,14 +124,11 @@ export class CheckinService {
         this.writeQueue = this.writeQueue.catch(() => {}).then(() => atomicWrite(this.configFile, this.config))
         return this.writeQueue
     }
-    qdFallbackReady(config = this.config) {
-        return this.site.supportsQdFallback === true && config.qdFallbackEnabled === true && !!config.qdUrl && !!config.qdTaskId && !!config.qdEmail && !!config.qdPassword
-    }
     credentialsReady(config = this.config) {
         if (this.site.supportsPassword && config.authMode === 'password') {
             return !!config.account && !!config.password && (this.site.requiresInsecureLogin === false || config.allowInsecureLogin === true)
         }
-        return (!!config.cookie && (!this.site.requiresFingerprint || !!config.fingerprint)) || this.qdFallbackReady(config)
+        return !!config.cookie && (!this.site.requiresFingerprint || !!config.fingerprint)
     }
     executionTimeoutMs() {
         const value = Number(this.site.executionTimeoutMs)
@@ -147,34 +151,6 @@ export class CheckinService {
             }
             if (!['http:', 'https:'].includes(url.protocol) || url.hash || url.search) throw new CheckinError('CONFIG_INVALID', '代理需使用 http:// 或 https:// 地址')
         }
-        const supportsQdFallback = this.site.supportsQdFallback === true
-        const qdFallbackEnabled = supportsQdFallback && (input.qdFallbackEnabled === undefined ? this.config.qdFallbackEnabled === true : input.qdFallbackEnabled === true)
-        const nextQdUrl = supportsQdFallback && input.qdUrl !== undefined ? String(input.qdUrl || '').trim() : ''
-        const nextQdTaskId = supportsQdFallback && input.qdTaskId !== undefined ? String(input.qdTaskId || '').trim() : ''
-        const nextQdEmail = supportsQdFallback && input.qdEmail !== undefined ? String(input.qdEmail || '').trim() : ''
-        const qdUrl = nextQdUrl || this.config.qdUrl
-        const qdTaskId = nextQdTaskId || this.config.qdTaskId
-        const qdEmail = nextQdEmail || this.config.qdEmail
-        const qdUrlChanged = !!nextQdUrl && qdUrl !== this.config.qdUrl
-        const qdEmailChanged = !!nextQdEmail && qdEmail !== this.config.qdEmail
-        let qdPassword = this.config.qdPassword
-        if (supportsQdFallback && typeof input.qdPassword === 'string' && input.qdPassword) {
-            if (input.qdPassword.length > 256 || /[\r\n]/.test(input.qdPassword)) throw new CheckinError('CONFIG_INVALID', 'QD 后备密码格式不正确')
-            qdPassword = input.qdPassword
-        }
-        if (supportsQdFallback && qdUrl) {
-            let url
-            try {
-                url = new URL(qdUrl)
-            } catch {
-                throw new CheckinError('CONFIG_INVALID', 'QD 后备地址格式不正确')
-            }
-            if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new CheckinError('CONFIG_INVALID', 'QD 后备地址必须是 HTTPS 站点根地址')
-        }
-        if (supportsQdFallback && qdTaskId && (!/^\d+$/.test(qdTaskId) || Number(qdTaskId) < 1 || Number(qdTaskId) > 1000000000)) throw new CheckinError('CONFIG_INVALID', 'QD 后备任务 ID 格式不正确')
-        if (supportsQdFallback && qdEmail && (qdEmail.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(qdEmail))) throw new CheckinError('CONFIG_INVALID', 'QD 后备登录邮箱格式不正确')
-        if (supportsQdFallback && qdFallbackEnabled && (!qdUrl || !qdTaskId || !qdEmail || !qdPassword)) throw new CheckinError('CONFIG_INVALID', '请填写完整的 QD 后备地址、任务 ID、邮箱和密码')
-        if (supportsQdFallback && qdFallbackEnabled && (qdUrlChanged || qdEmailChanged) && !input.qdPassword) throw new CheckinError('CONFIG_INVALID', '切换 QD 后备地址或邮箱时请重新填写密码')
         const authMode = this.site.passwordOnly ? 'password' : this.site.supportsPassword ? String(input.authMode || this.config.authMode || 'cookie') : 'cookie'
         if (!['cookie', 'password'].includes(authMode)) throw new CheckinError('CONFIG_INVALID', '请选择 Cookie 或账号密码登录')
         let cookie = this.config.cookie,
@@ -192,16 +168,14 @@ export class CheckinService {
         }
         const requiresInsecureLogin = this.site.supportsPassword && this.site.requiresInsecureLogin !== false
         const allowInsecureLogin = requiresInsecureLogin && authMode === 'password' ? input.allowInsecureLogin === true : false
-        const qdReady = supportsQdFallback && qdFallbackEnabled && !!qdUrl && !!qdTaskId && !!qdEmail && !!qdPassword
-        const credentialsReady = (authMode === 'password' ? !!password && (!requiresInsecureLogin || allowInsecureLogin) : !!cookie && (!this.site.requiresFingerprint || !!fingerprint)) || qdReady
+        const credentialsReady = authMode === 'password' ? !!password && (!requiresInsecureLogin || allowInsecureLogin) : !!cookie && (!this.site.requiresFingerprint || !!fingerprint)
         if (input.enabled && !credentialsReady) throw new CheckinError('CONFIG_INVALID', authMode === 'password' ? `请填写${this.site.name}密码${requiresInsecureLogin ? '并确认 HTTP 登录风险' : ''}` : '请先保存完整的登录信息')
         const now = this.clock().toISOString()
         const scheduleChanged = scheduleMode !== this.config.scheduleMode || (scheduleMode === 'fixed' ? input.time !== this.config.time : randomStart !== this.config.randomStart || randomEnd !== this.config.randomEnd)
         const newActivation = input.enabled && (!this.config.enabled || scheduleChanged || account !== this.config.account)
         const scheduleSeed = this.config.scheduleSeed || (scheduleMode === 'random' ? randomUUID() : '')
-        const qdCredentialsChanged = supportsQdFallback && (input.qdFallbackEnabled !== undefined && qdFallbackEnabled !== this.config.qdFallbackEnabled || qdUrlChanged || !!nextQdTaskId && qdTaskId !== this.config.qdTaskId || qdEmailChanged || !!input.qdPassword)
-        const credentialsChanged = !!input.cookie?.trim() || !!input.password || authMode !== this.config.authMode || account !== this.config.account || qdCredentialsChanged
-        this.config = { ...this.config, enabled: input.enabled, time: input.time, scheduleMode, randomStart, randomEnd, scheduleSeed, account, proxy, authMode, cookie, password, allowInsecureLogin, fingerprint, qdFallbackEnabled, qdUrl, qdTaskId, qdEmail, qdPassword, timeZone: TIME_ZONE, activatedAt: newActivation ? now : this.config.activatedAt, credentialsUpdatedAt: credentialsChanged ? now : this.config.credentialsUpdatedAt, updatedAt: now }
+        const credentialsChanged = !!input.cookie?.trim() || !!input.password || authMode !== this.config.authMode || account !== this.config.account
+        this.config = { ...this.config, enabled: input.enabled, time: input.time, scheduleMode, randomStart, randomEnd, scheduleSeed, account, proxy, authMode, cookie, password, allowInsecureLogin, fingerprint, timeZone: TIME_ZONE, activatedAt: newActivation ? now : this.config.activatedAt, credentialsUpdatedAt: credentialsChanged ? now : this.config.credentialsUpdatedAt, updatedAt: now }
         if (this.drawsDir && typeof input.lotteryEnabled === 'boolean') {
             this.config.lotteryEnabled = input.lotteryEnabled
             if (input.lotteryEnabled && !this.config.lotteryActivatedAt) this.config.lotteryActivatedAt = now
@@ -281,13 +255,12 @@ export class CheckinService {
     }
     async state() {
         const config = this.config
-        const { enabled, time, scheduleMode, randomStart, randomEnd, account, authMode, cookie, password, allowInsecureLogin, fingerprint, credentialsUpdatedAt, proxy, qdFallbackEnabled, qdUrl, qdTaskId, qdEmail, qdPassword } = config
+        const { enabled, time, scheduleMode, randomStart, randomEnd, account, authMode, cookie, password, allowInsecureLogin, fingerprint, credentialsUpdatedAt, proxy } = config
         const now = this.clock()
         const runtime = await this.scheduleState(config, now)
         return {
             config: { enabled, time, scheduleMode, randomStart, randomEnd, timeZone: TIME_ZONE, account, site: this.site.url, authMode, hasCookie: !!cookie, hasPassword: !!password, allowInsecureLogin, hasFingerprint: !!fingerprint, credentialsReady: this.credentialsReady(config), credentialsUpdatedAt, proxy,
-                qdFallbackEnabled: qdFallbackEnabled === true, hasQdConfig: !!qdUrl && !!qdTaskId && !!qdEmail, hasQdPassword: !!qdPassword, qdFallbackReady: this.qdFallbackReady(config),
-                capabilities: { supportsPassword: this.site.supportsPassword === true, passwordOnly: this.site.passwordOnly === true, requiresInsecureLogin: this.site.supportsPassword === true && this.site.requiresInsecureLogin !== false, requiresFingerprint: this.site.requiresFingerprint === true, supportsLottery: this.site.supportsLottery === true, supportsQdFallback: this.site.supportsQdFallback === true } },
+                capabilities: { supportsPassword: this.site.supportsPassword === true, passwordOnly: this.site.passwordOnly === true, requiresInsecureLogin: this.site.supportsPassword === true && this.site.requiresInsecureLogin !== false, requiresFingerprint: this.site.requiresFingerprint === true, supportsLottery: this.site.supportsLottery === true } },
             runtime: { ...runtime, schedulerActive: !!this.timer, serverTime: now.toISOString(), serverStartedAt: this.startedAt },
             records: await this.history(),
             ...(this.drawsDir ? {
@@ -319,7 +292,7 @@ export class CheckinService {
         try {
             const result = await withDeadline(Promise.resolve().then(() => client.inspect()), this.executionTimeoutMs(), () => controller.abort())
             await this.saveSession(client, revision)
-            return { account: result.account, signed: result.signed, counters: result.counters, ...(result.message ? { message: result.message } : {}), checkedAt: this.clock().toISOString() }
+            return { account: result.account, signed: result.signed, counters: result.counters, checkedAt: this.clock().toISOString() }
         } finally {
             controller.abort()
             client.close()

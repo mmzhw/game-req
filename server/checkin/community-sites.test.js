@@ -5,7 +5,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { CheckinService } from './service.js'
 import {
-    QdTaskFallback,
     VrmooClient,
     VrwanbaClient,
     WnflbClient,
@@ -50,88 +49,6 @@ test('driver community maps an initialization HTTP 403 to a human-verification e
         assert.equal(error.inspectionDiagnostic.upstreamStatus, 403)
         return true
     })
-})
-
-test('driver community QD fallback keeps inspection passive and reserves before one official task run', async () => {
-    const config = {
-        account: 'driver',
-        cookie: xsCookie,
-        qdFallbackEnabled: true,
-        qdUrl: 'https://qd.example.com/',
-        qdTaskId: '17',
-        qdEmail: 'member@example.com',
-        qdPassword: 'private-qd-password'
-    }
-    const primary = transport(async () => ({ status: 403, headers: { 'cf-ray': 'test-ray' }, data: '' }))
-    const calls = []
-    const qdTransport = transport(async ({ method, url, data }) => {
-        const pathname = new URL(url).pathname
-        calls.push(`${method} ${pathname}`)
-        if (pathname === '/login') {
-            const fields = new URLSearchParams(data)
-            assert.equal(fields.get('email'), 'member@example.com')
-            assert.equal(fields.get('password'), 'private-qd-password')
-            return { status: 302, headers: { location: '/my/' }, data: '' }
-        }
-        if (pathname.endsWith('/edit')) return { status: 200, headers: {}, data: '<title>修改任务</title><option>司机社（每日签到）</option>' }
-        if (pathname.endsWith('/run')) return { status: 200, headers: {}, data: '<h1 class="alert alert-success text-center">运行成功</h1>' }
-        assert.fail(`unexpected QD path: ${pathname}`)
-    })
-    qdTransport.close = () => calls.push('closed')
-
-    const inspected = await new XsijisheClient(config, primary, qdTransport).inspect()
-    assert.equal(inspected.signed, null)
-    assert.match(inspected.message, /检查不会登录或运行任务/)
-    assert.deepEqual(calls, [])
-
-    const timeout = new Error('connect ETIMEDOUT')
-    timeout.code = 'ETIMEDOUT'
-    const networkInspected = await new XsijisheClient(config, transport(async () => { throw timeout }), qdTransport).inspect()
-    assert.equal(networkInspected.signed, null)
-    assert.match(networkInspected.message, /网络不可达/)
-    assert.deepEqual(calls, [])
-
-    const client = new XsijisheClient(config, primary, qdTransport)
-    const result = await client.execute({ beforePost: async () => calls.push('reserved') })
-    assert.equal(result.status, 'success')
-    assert.deepEqual(calls, ['POST /login', 'GET /task/17/edit', 'reserved', 'POST /task/17/run'])
-    assert.equal(client.submissionTrace.request.url, 'qd-fallback://task/run')
-    assert.doesNotMatch(JSON.stringify({ diagnostics: client.diagnostics, trace: client.submissionTrace, result }), /private-qd-password|member@example\.com|qd\.example\.com|\/17/)
-})
-
-test('QD fallback fails closed on foreign redirects and non-official success text', async () => {
-    const config = { qdUrl: 'https://qd.example.com/', qdTaskId: '17', qdEmail: 'member@example.com', qdPassword: 'secret' }
-    const foreign = new QdTaskFallback(config, transport(async () => ({ status: 302, headers: { location: 'https://attacker.example/my/' }, data: '' })))
-    await assert.rejects(() => foreign.validate(), { code: 'QD_FALLBACK_LOGIN' })
-
-    for (const body of ['<div>运行成功</div>', '<h1 class="alert alert-danger text-center">运行失败</h1>', '<h1 class="alert alert-success text-center">运行成功</h1><h1 class="alert alert-danger text-center">运行失败</h1>']) {
-        const client = new QdTaskFallback(config, transport(async ({ url }) => {
-            const pathname = new URL(url).pathname
-            if (pathname === '/login') return { status: 302, headers: { location: '/my/' }, data: '' }
-            if (pathname.endsWith('/edit')) return { status: 200, headers: {}, data: '<title>修改任务</title><option>司机社（每日签到）</option>' }
-            return { status: 200, headers: {}, data: body }
-        }))
-        await assert.rejects(() => client.run(), { code: 'QD_FALLBACK_FAILED' })
-    }
-})
-
-test('driver community QD fallback credentials stay out of state responses', async (t) => {
-    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-xsijishe-qd-'))
-    t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
-    const service = await new CheckinService({
-        dataDir,
-        site: { id: 'xsijishe', name: '司机社', url: 'https://xsijishe.net', requiresFingerprint: false, supportsQdFallback: true, parseCookie: parseXsijisheCookie },
-        clientFactory: () => ({ close() {} })
-    }).init()
-    const state = await service.saveConfig({ enabled: true, time: '08:00', scheduleMode: 'fixed', account: 'driver', cookie: '', proxy: '', qdFallbackEnabled: true, qdUrl: 'https://qd.example.com/', qdTaskId: '17', qdEmail: 'member@example.com', qdPassword: 'private-qd-password' })
-    assert.equal(state.config.credentialsReady, true)
-    assert.equal(state.config.qdFallbackReady, true)
-    assert.equal(state.config.hasQdConfig, true)
-    assert.equal(state.config.hasQdPassword, true)
-    assert.doesNotMatch(JSON.stringify(state), /private-qd-password|member@example\.com|qd\.example\.com|"17"/)
-    const preserved = await service.saveConfig({ enabled: true, time: '08:00', scheduleMode: 'fixed', account: 'driver', cookie: '', proxy: '', qdFallbackEnabled: true, qdUrl: '', qdTaskId: '', qdEmail: '', qdPassword: '' })
-    assert.equal(preserved.config.qdFallbackReady, true)
-    await assert.rejects(() => service.saveConfig({ enabled: true, time: '08:00', scheduleMode: 'fixed', account: 'driver', cookie: '', proxy: '', qdFallbackEnabled: true, qdUrl: 'https://other-qd.example.com/', qdTaskId: '', qdEmail: '', qdPassword: '' }), { code: 'CONFIG_INVALID' })
 })
 
 test('driver community reserves its single write and confirms by readback', async () => {

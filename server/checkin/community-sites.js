@@ -175,99 +175,9 @@ export function parseXsijishePage(html, account) {
     return { account, signed: !!rank, formhash, counters: rank ? { rank: Number(rank) } : null }
 }
 
-function qdFallbackConfigured(config) {
-    return config.qdFallbackEnabled === true && !!config.qdUrl && !!config.qdTaskId && !!config.qdEmail && !!config.qdPassword
-}
-
-export class QdTaskFallback {
-    constructor(config, transport = null) {
-        this.config = config
-        this.origin = new URL(config.qdUrl).origin
-        this.taskId = String(config.qdTaskId)
-        this.transport = transport || createBrowserHttpTransport({ origin: this.origin })
-        this.ready = false
-    }
-    async request(method, pathname, body) {
-        try {
-            return await this.transport.request({
-                method,
-                url: new URL(pathname, this.origin).href,
-                ...(body === undefined ? {} : { data: body }),
-                headers: {
-                    Referer: this.origin + '/login',
-                    ...(body === undefined ? {} : { 'Content-Type': 'application/x-www-form-urlencoded' })
-                },
-                signal: this.config.signal,
-                timeout: 60000,
-                maxContentLength: 2 * 1024 * 1024
-            })
-        } catch (error) {
-            const wrapped = new CheckinError('QD_FALLBACK_NETWORK', '无法连接 QD 后备服务')
-            if (Number.isInteger(error?.httpStatus)) wrapped.httpStatus = error.httpStatus
-            throw wrapped
-        }
-    }
-    async validate() {
-        const body = new URLSearchParams({ email: this.config.qdEmail, password: this.config.qdPassword }).toString()
-        const login = await this.request('POST', '/login', body)
-        const location = login.headers?.location || ''
-        const redirect = new URL(location || '/login', this.origin)
-        if (login.status !== 302 || redirect.origin !== this.origin || redirect.pathname !== '/my/') {
-            const error = new CheckinError('QD_FALLBACK_LOGIN', 'QD 后备登录失败，请检查地址、邮箱和密码')
-            error.httpStatus = login.status
-            throw error
-        }
-        const task = await this.request('GET', `/task/${encodeURIComponent(this.taskId)}/edit`)
-        if (task.status !== 200 || typeof task.data !== 'string' || !/<title>\s*修改任务/i.test(task.data) || !/司机社（每日签到）/.test(task.data)) {
-            const error = new CheckinError('QD_FALLBACK_TASK', 'QD 后备任务不存在、无权访问或不是司机社任务')
-            error.httpStatus = task.status
-            throw error
-        }
-        this.ready = true
-        return task
-    }
-    async run() {
-        if (!this.ready) await this.validate()
-        const response = await this.request('POST', `/task/${encodeURIComponent(this.taskId)}/run`, '')
-        const successHeading = /<h1\b[^>]*class=["'][^"']*\balert-success\b[^"']*["'][^>]*>\s*运行成功\s*<\/h1>/i
-        const failureHeading = /<h1\b[^>]*class=["'][^"']*\balert-danger\b[^"']*["'][^>]*>\s*运行失败\s*<\/h1>/i
-        if (response.status !== 200 || typeof response.data !== 'string' || !successHeading.test(response.data) || failureHeading.test(response.data)) {
-            const error = new CheckinError('QD_FALLBACK_FAILED', 'QD 后备任务未明确确认执行成功')
-            error.httpStatus = response.status
-            throw error
-        }
-        return response
-    }
-    close() {
-        this.transport?.close?.()
-    }
-}
-
 export class XsijisheClient extends SiteClient {
-    constructor(config, transport = null, qdTransport = null) {
+    constructor(config, transport = null) {
         super(config, { site: XSIJISHE_SITE, transport: transport || createBrowserHttpTransport({ origin: XSIJISHE_SITE, proxy: config.proxy }), cookieParser: parseXsijisheCookie })
-        this.qdTransport = qdTransport
-        this.qdClient = null
-        this.qdActive = false
-    }
-    fallbackConfigured() {
-        return qdFallbackConfigured(this.config)
-    }
-    fallbackEligible(error) {
-        if (!(error instanceof CheckinError) || !this.fallbackConfigured()) return false
-        if (error.code === 'ACCESS_BLOCKED') return true
-        return error.code === 'NETWORK' && error.inspectionDiagnostic?.stage === '初始化司机社会话'
-    }
-    fallback() {
-        if (!this.qdClient) this.qdClient = new QdTaskFallback(this.config, this.qdTransport)
-        return this.qdClient
-    }
-    connectionLabel() {
-        return this.qdActive && this.qdClient ? this.qdClient.transport?.connectionLabel?.() || 'QD 后备直连' : super.connectionLabel()
-    }
-    close() {
-        this.qdClient?.close()
-        super.close()
     }
     async page(initialize = false) {
         if (initialize) {
@@ -287,33 +197,12 @@ export class XsijisheClient extends SiteClient {
             return parseXsijishePage(response.data, this.config.account)
         })
     }
-    async validateFallback() {
-        this.qdActive = true
-        return this.step('验证 QD 后备任务', () => this.fallback().validate())
-    }
     async inspect() {
-        try {
-            const { account, signed, counters } = await this.page(true)
-            return { account, signed, counters }
-        } catch (error) {
-            if (!this.fallbackEligible(error)) throw error
-            return { account: this.config.account, signed: null, counters: null, message: '司机社直连被 Cloudflare 阻断或初始化网络不可达；QD 后备已配置，检查不会登录或运行任务' }
-        }
+        const { account, signed, counters } = await this.page(true)
+        return { account, signed, counters }
     }
     async execute({ beforePost }) {
-        let before
-        try {
-            before = await this.page(true)
-        } catch (error) {
-            if (!this.fallbackEligible(error)) throw error
-            await this.validateFallback()
-            await beforePost()
-            const fallback = this.fallback()
-            this.submissionTrace = { request: { method: 'POST', url: 'qd-fallback://task/run', contentType: 'application/x-www-form-urlencoded', fields: [] } }
-            const response = await this.step('执行 QD 后备任务', () => fallback.run())
-            this.finishTrace(response)
-            return { status: 'success', message: '司机社通过 QD 后备任务执行成功', checkinPosts: 1 }
-        }
+        const before = await this.page(true)
         if (before.signed) return { status: 'skipped', message: '司机社今日已签到', checkinPosts: 0, before: before.counters }
         await beforePost()
         const path = `/plugin.php?id=k_misign:sign&operation=qiandao&formhash=${encodeURIComponent(before.formhash)}&format=empty&inajax=1&ajaxtarget=JD_sign`

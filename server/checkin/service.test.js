@@ -643,3 +643,31 @@ test('a stale reserved record becomes manually retryable after restart', async (
     assert.equal((await restarted.run()).record.status, 'success')
     assert.equal(posts, 1)
 })
+
+test('driver community startup purges obsolete QD fallback credentials', async (t) => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-purge-qd-'))
+    t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+    const siteDir = path.join(dataDir, 'xsijishe')
+    await fs.mkdir(siteDir, { recursive: true })
+    const configFile = path.join(siteDir, 'config.json')
+    await fs.writeFile(configFile, JSON.stringify({
+        enabled: false,
+        time: '08:00',
+        account,
+        cookie,
+        qdFallbackEnabled: true,
+        qdUrl: 'https://qd.example.com/',
+        qdTaskId: '17',
+        qdEmail: 'member@example.com',
+        qdPassword: 'obsolete-password'
+    }))
+    await new CheckinService({
+        dataDir,
+        site: { id: 'xsijishe', name: '司机社', url: 'https://xsijishe.net', requiresFingerprint: false, parseCookie: parseCookieHeader },
+        clientFactory: () => ({ close() {} })
+    }).init()
+    const saved = await fs.readFile(configFile, 'utf8')
+    for (const value of ['qdFallbackEnabled', 'qdUrl', 'qdTaskId', 'qdEmail', 'qdPassword', 'obsolete-password', 'member@example.com', 'qd.example.com']) {
+        assert.doesNotMatch(saved, new RegExp(value.replaceAll('.', '\\.')))
+    }
+})
