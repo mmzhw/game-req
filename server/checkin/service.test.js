@@ -512,3 +512,92 @@ test('HTTP config API hides secrets and rejects writes from a foreign origin', a
     assert.equal(inspected.status, 200)
     assert.equal(calls.posts, 0)
 })
+
+test('community sites can manually retry failures that happen before submission', async (t) => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-community-retry-'))
+    t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+    let attempts = 0
+    let posts = 0
+    const service = await new CheckinService({
+        dataDir,
+        site: { id: 'community', name: 'Community', url: 'https://community.example', requiresFingerprint: false, parseCookie: parseCookieHeader },
+        clientFactory: (config) => ({
+            cookieHeader: () => config.cookie,
+            close() {},
+            async execute({ beforePost }) {
+                attempts++
+                if (attempts === 1) throw new CheckinError('SESSION_EXPIRED', '登录态失效')
+                await beforePost()
+                posts++
+                return { status: 'success', message: '签到成功', checkinPosts: 1 }
+            }
+        })
+    }).init()
+    await service.saveConfig({ enabled: false, time: '08:00', account, cookie })
+    const failed = (await service.run()).record
+    assert.equal(failed.checkinPosts, 0)
+    assert.equal(failed.status, 'failed')
+    const retryState = await service.state()
+    assert.equal(retryState.runtime.retryAvailable, true)
+    assert.equal(retryState.runtime.todayClaimed, false)
+    const retried = await service.run()
+    assert.equal(retried.record.status, 'success')
+    assert.equal(posts, 1)
+    assert.equal((await service.run()).duplicate, true)
+})
+
+test('execution deadline releases a stuck run and keeps it pre-submit retryable', async (t) => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-timeout-'))
+    t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+    let closed = 0
+    const service = await new CheckinService({
+        dataDir,
+        site: { id: 'timeout', name: 'Timeout', url: 'https://timeout.example', requiresFingerprint: false, parseCookie: parseCookieHeader, executionTimeoutMs: 20 },
+        clientFactory: (config) => ({
+            cookieHeader: () => config.cookie,
+            close() { closed++ },
+            execute: async () => new Promise(() => {})
+        })
+    }).init()
+    await service.saveConfig({ enabled: false, time: '08:00', account, cookie })
+    const result = await service.run()
+    assert.equal(result.record.code, 'EXECUTION_TIMEOUT')
+    assert.equal(result.record.status, 'failed')
+    assert.equal(result.record.checkinPosts, 0)
+    assert.equal(service.running, false)
+    assert.equal(closed, 1)
+    assert.equal((await service.state()).runtime.retryAvailable, true)
+})
+
+test('a stale reserved record becomes manually retryable after restart', async (t) => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-stale-'))
+    t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+    const now = new Date('2026-11-24T08:00:00Z')
+    let posts = 0
+    const options = {
+        dataDir,
+        clock: () => now,
+        site: { id: 'stale', name: 'Stale', url: 'https://stale.example', requiresFingerprint: false, parseCookie: parseCookieHeader, executionTimeoutMs: 1000 },
+        clientFactory: (config) => ({
+            cookieHeader: () => config.cookie,
+            close() {},
+            async execute({ beforePost }) {
+                await beforePost()
+                posts++
+                return { status: 'success', message: '签到成功', checkinPosts: 1 }
+            }
+        })
+    }
+    const service = await new CheckinService(options).init()
+    await service.saveConfig({ enabled: false, time: '08:00', account, cookie })
+    const date = shanghaiDate(now)
+    const file = path.join(dataDir, 'stale', 'runs', recordName(account, date))
+    await fs.writeFile(file, JSON.stringify({ date, account, source: 'scheduled', status: 'running', phase: 'reserved', startedAt: '2026-11-24T07:00:00.000Z', checkinPosts: 0 }))
+    await fs.writeFile(file + '.lock', '{}')
+    const restarted = await new CheckinService(options).init()
+    const state = await restarted.state()
+    assert.equal(state.runtime.retryAvailable, true)
+    assert.equal(state.runtime.todayClaimed, false)
+    assert.equal((await restarted.run()).record.status, 'success')
+    assert.equal(posts, 1)
+})

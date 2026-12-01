@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const server = path.join(root, 'server')
 const version = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8')).version
 const staticFile = /\.(?:html|js|mjs|css|map|png|jpe?g|svg|gif|webp|avif|ico|woff2?|ttf|eot|json|txt|wasm)$/i
-const runtimeFile = /\.(?:js|mjs|cjs|json)$/i
+const runtimeFile = /\.(?:js|mjs|cjs|json|py)$/i
 const ignoredRuntime = new Set(['dist', 'uploads', 'data', 'logs', 'node_modules', 'tests', 'watch.js', 'zip.js', 'version.js', 'ecosystem.config.cjs', 'supervisor.js'])
 
 async function collectFiles(entries, source, destination, allow, exclude = () => false) {

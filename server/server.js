@@ -42,7 +42,7 @@ auth.register(router)
 const checkinService = await new CheckinService({ dataDir: checkinDir }).init()
 const checkinSites = [
     {
-        site: { id: 'fnat', name: 'FNAT 内网穿透', url: FNAT_SITE, requiresFingerprint: false, parseCookie: parseFnatCookie, supportsLottery: true, supportsPassword: true, requiresInsecureLogin: true },
+        site: { id: 'fnat', name: 'FNAT 内网穿透', url: FNAT_SITE, requiresFingerprint: false, parseCookie: parseFnatCookie, supportsLottery: true, supportsPassword: true, requiresInsecureLogin: true, executionTimeoutMs: 300000 },
         clientFactory: (config) => new FnatClient(config)
     },
     {

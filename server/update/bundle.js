@@ -15,7 +15,7 @@ function validEntry(name, kind, directory) {
     if (parts[0] === 'dist') return directory || (parts.length > 1 && /\.(?:html|js|mjs|css|map|png|jpe?g|svg|gif|webp|avif|ico|woff2?|ttf|eot|json|txt|wasm)$/i.test(name))
     if (kind !== 'server' || parts[0] !== 'runtime' || parts.some((part) => /^(?:node_modules|data|logs|uploads|dist|tests?)$/i.test(part))) return false
     if (directory) return true
-    return ['runtime/package.json', 'runtime/pnpm-lock.yaml'].includes(name) || /\.(?:js|mjs|cjs|json)$/i.test(name)
+    return ['runtime/package.json', 'runtime/pnpm-lock.yaml'].includes(name) || /\.(?:js|mjs|cjs|json|py)$/i.test(name)
 }
 
 export async function stageBundle(zip, directory, kind, id) {

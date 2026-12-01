@@ -14,6 +14,28 @@ const LOGIN_START = FNAT_SITE + '/auth/login'
 const LOGIN_PAGE = 'http://frp.fnat.cc/auth/login/'
 const LOGIN_SUBMIT = 'http://frp.fnat.cc/auth/login/login?r_u=%2F'
 const SOLVER = fileURLToPath(new URL('./geetest_solver.py', import.meta.url))
+const FNAT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36'
+
+export function captchaFailure(stderr) {
+    let detail = null
+    for (const line of String(stderr || '').trim().split(/\r?\n/).reverse()) {
+        try {
+            const value = JSON.parse(line)
+            if (value && typeof value.code === 'string') {
+                detail = value
+                break
+            }
+        } catch {}
+    }
+    const code = detail?.code
+    if (code === 'DEPENDENCY' || String(stderr).includes('ModuleNotFoundError')) {
+        return new CheckinError('CAPTCHA_DEPENDENCY', 'FNAT 自动登录缺少 GeeTest 完整依赖，请更新服务镜像')
+    }
+    if (code === 'RATE_LIMIT') return new CheckinError('CAPTCHA_RATE_LIMIT', 'GeeTest 暂时限制验证码请求，请稍后重试或配置可用代理')
+    if (code === 'NETWORK') return new CheckinError('CAPTCHA_NETWORK', 'FNAT 验证码服务连接失败，请检查容器网络或代理')
+    if (code === 'UNSOLVED') return new CheckinError('CAPTCHA_FAILED', 'FNAT 人机验证未通过，已自动尝试 4 次')
+    return new CheckinError('CAPTCHA_RUNTIME', 'FNAT 自动登录组件运行失败，请检查 Python 与 PyPasser')
+}
 
 export function solveFnatCaptcha(captchaId, proxy) {
     return new Promise((resolve, reject) => {
@@ -24,7 +46,7 @@ export function solveFnatCaptcha(captchaId, proxy) {
         const timer = setTimeout(() => {
             child.kill()
             reject(new CheckinError('CAPTCHA_TIMEOUT', 'FNAT 验证码求解超时'))
-        }, 70000)
+        }, 160000)
         child.stdout.on('data', (chunk) => {
             stdout += chunk
             if (stdout.length > 65536) child.kill()
@@ -40,7 +62,7 @@ export function solveFnatCaptcha(captchaId, proxy) {
         child.on('close', (code) => {
             clearTimeout(timer)
             if (code !== 0) {
-                reject(new CheckinError('CAPTCHA_FAILED', stderr.includes('ModuleNotFoundError') ? '未安装 FNAT 自动登录依赖 PyPasser' : 'FNAT 人机验证未通过'))
+                reject(captchaFailure(stderr))
                 return
             }
             try {
@@ -51,7 +73,7 @@ export function solveFnatCaptcha(captchaId, proxy) {
                 reject(new CheckinError('CAPTCHA_FAILED', 'FNAT 人机验证返回格式异常'))
             }
         })
-        child.stdin.end(JSON.stringify({ captchaId, proxy }))
+        child.stdin.end(JSON.stringify({ captchaId, proxy, userAgent: FNAT_USER_AGENT }))
     })
 }
 
@@ -110,9 +132,10 @@ export class FnatClient {
         const cookie = this.cookieHeader()
         const requestOptions = {
             ...options,
-            headers: { ...(cookie ? { Cookie: cookie } : {}), ...(options.headers || {}) },
+            headers: { 'User-Agent': FNAT_USER_AGENT, ...(cookie ? { Cookie: cookie } : {}), ...(options.headers || {}) },
             maxRedirects: 0,
             maxContentLength: 2 * 1024 * 1024,
+            signal: this.config.signal,
             timeout: 30000,
             proxy: false,
             httpAgent: this.agent,

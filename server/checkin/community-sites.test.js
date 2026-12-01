@@ -62,8 +62,9 @@ test('driver community reserves its single write and confirms by readback', asyn
 
 test('welfare client extracts formhash, reserves once, submits and confirms counters', async () => {
     const unsigned = '<a href="x?formhash=abc123">签到</a><p>今天签到了吗？</p>'
-    const signed = '<p>累计签到 <b>18</b></p><p>已连续签到 <b>5</b></p>'
+    const signed = '<a href="member.php?mod=logging&amp;action=logout">退出</a><p>累计签到 <b>18</b></p><p>已连续签到 <b>5</b></p>'
     assert.equal(parseWnflbPage(unsigned, 'member').signed, false)
+    assert.equal(parseWnflbPage(signed, 'member').signed, true)
     const order = []
     let reads = 0
     const client = new WnflbClient({ account: 'member', cookie: wnCookie }, transport(async ({ method, url }) => {
@@ -100,22 +101,51 @@ test('VRMOO uses HTTPS password login, one mission write and a verified readback
     assert.doesNotMatch(JSON.stringify(client.submissionTrace), /private-password|tttttttt/)
 })
 
-test('VR Play reserves AJAX check-in once and reads the points page again', async () => {
-    const balance = '<div class="flex jsb"><span class="font-bold c-yellow em12">123</span></div>'
+test('VR Play reserves AJAX check-in once, submits the page nonce and confirms by readback', async () => {
+    const unsignedBalance = '<script>window.loginRoute="/user-sign"</script><a class="initiate-checkin" form-action="user_checkin" form-data="{&quot;_wpnonce&quot;:&quot;nonce123&quot;}" ed-text="今日已签到">签到</a><div class="flex jsb"><span class="font-bold c-yellow em12">123</span></div>'
+    const signedBalance = '<span>今日已签到</span><div class="flex jsb"><span class="font-bold c-yellow em12">128</span></div>'
     const order = []
-    const client = new VrwanbaClient({ account: 'member', cookie: vrCookie }, transport(async ({ method, url, data }) => {
+    let balanceReads = 0
+    const client = new VrwanbaClient({ account: 'member', cookie: vrCookie }, transport(async ({ method, url, data, headers }) => {
         const pathname = new URL(url).pathname
         order.push(`${method} ${pathname}`)
         if (pathname.endsWith('admin-ajax.php')) {
-            assert.equal(data, 'action=user_checkin')
+            const fields = new URLSearchParams(data)
+            assert.equal(fields.get('action'), 'user_checkin')
+            assert.equal(fields.get('_wpnonce'), 'nonce123')
+            assert.equal(headers.Origin, 'https://www.vrwanba.com')
+            assert.equal(headers.Referer, 'https://www.vrwanba.com/user/balance')
             return { status: 200, headers: {}, data: { msg: '签到成功' } }
         }
-        return { status: 200, headers: {}, data: balance }
+        return { status: 200, headers: {}, data: balanceReads++ ? signedBalance : unsignedBalance }
     }))
     const result = await client.execute({ beforePost: async () => order.push('reserved') })
     assert.equal(result.status, 'success')
+    assert.match(result.message, /当前积分 128/)
     assert.deepEqual(order, ['GET /user/balance', 'reserved', 'POST /wp-admin/admin-ajax.php', 'GET /user/balance'])
-    assert.doesNotMatch(JSON.stringify(client.submissionTrace), /test-session/)
+    assert.doesNotMatch(JSON.stringify(client.submissionTrace), /test-session|nonce123/)
+})
+
+test('VR Play fails closed when AJAX does not explicitly confirm check-in', async () => {
+    const balance = '<a class="initiate-checkin" form-action="user_checkin" form-data="{&quot;_wpnonce&quot;:&quot;nonce123&quot;}" ed-text="今日已签到">签到</a><div class="flex jsb"><span class="font-bold c-yellow em12">123</span></div>'
+    const client = new VrwanbaClient({ account: 'member', cookie: vrCookie }, transport(async ({ url }) => {
+        if (new URL(url).pathname.endsWith('admin-ajax.php')) {
+            return { status: 200, headers: {}, data: { msg: '环境异常，请刷新页面后稍候再试' } }
+        }
+        return { status: 200, headers: {}, data: balance }
+    }))
+    await assert.rejects(
+        () => client.execute({ beforePost: async () => {} }),
+        (error) => error.code === 'UNCONFIRMED' && /环境异常/.test(error.message)
+    )
+})
+
+test('VR Play skips an already-signed page without reserving a write', async () => {
+    const balance = '<span>今日已签到</span><div class="flex jsb"><span class="font-bold c-yellow em12">128</span></div>'
+    const client = new VrwanbaClient({ account: 'member', cookie: vrCookie }, transport(async () => ({ status: 200, headers: {}, data: balance })))
+    const result = await client.execute({ beforePost: async () => assert.fail('must not reserve a completed check-in') })
+    assert.equal(result.status, 'skipped')
+    assert.equal(result.checkinPosts, 0)
 })
 
 test('password-only HTTPS provider does not require FNAT insecure-login consent', async (t) => {
@@ -130,4 +160,17 @@ test('password-only HTTPS provider does not require FNAT insecure-login consent'
     assert.equal(state.config.authMode, 'password')
     assert.equal(state.config.allowInsecureLogin, false)
     assert.equal(state.config.credentialsReady, true)
+})
+
+test('VRMOO maps a token endpoint 403 to an actionable login diagnostic', async () => {
+    const client = new VrmooClient({ account: 'mail@example.com', password: 'private-password' }, transport(async () => ({ status: 403, headers: {}, data: { code: 'forbidden' } })))
+    await assert.rejects(() => client.inspect(), (error) => {
+        assert.equal(error.code, 'LOGIN_REJECTED')
+        assert.match(error.message, /登录邮箱和密码/)
+        assert.equal(error.inspectionDiagnostic.stage, '登录 VR魔趣网')
+        assert.equal(error.inspectionDiagnostic.upstreamStatus, 403)
+        return true
+    })
+    assert.equal(client.diagnostics[0].code, 'HTTP_ERROR')
+    assert.equal(client.diagnostics[0].httpStatus, 403)
 })

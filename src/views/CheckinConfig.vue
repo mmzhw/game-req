@@ -59,8 +59,9 @@
                             <el-time-picker v-model="form.randomEnd" format="HH:mm" value-format="HH:mm" :clearable="false" style="width: 100%" />
                         </el-form-item>
                     </div>
-                    <el-form-item label="站点用户名">
-                        <el-input v-model="form.account" :placeholder="usesPassword ? `${siteName}登录账号或邮箱` : '需与 Cookie 对应的账号一致'" maxlength="64" />
+                    <el-form-item :label="accountLabel">
+                        <el-input v-model="form.account" :placeholder="accountPlaceholder" maxlength="64" />
+                        <p v-if="accountHelp" class="field-help">{{ accountHelp }}</p>
                     </el-form-item>
                     <el-form-item v-if="supportsPassword && !passwordOnly" label="登录方式">
                         <el-radio-group v-model="form.authMode">
@@ -107,7 +108,7 @@
                         <el-button :loading="inspecting" :disabled="!state?.config.credentialsReady || state?.runtime.running" @click="inspect">检查登录态</el-button>
                         <el-button :loading="running" :disabled="!state?.config.credentialsReady || state?.runtime.todayClaimed || state?.runtime.running || drawing" @click="run()">{{ state?.runtime.retryAvailable ? '立即重试' : '立即签到' }}</el-button>
                     </div>
-                    <p class="field-help guard-note">{{ provider === 'laowang' ? '每天最多提交一次；提交前失败可手动重试，自动签到开启时会在下一个整点重试。' : '每天最多执行一次；失败或结果不明时不自动重试。' }}检查登录态不会签到。</p>
+                    <p class="field-help guard-note">每天最多提交一次；最终请求前失败可手动重试，已提交或结果不明时不重试。检查登录态不会签到。</p>
                     <template v-if="isFnat && state?.lottery">
                         <el-divider />
                         <el-form-item label="自动免费抽奖（随签到计划执行）">
@@ -225,13 +226,13 @@ type ScheduleMode = 'fixed' | 'random'
 type AuthMode = 'cookie' | 'password'
 type CheckinState = { config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; account: string; authMode?: AuthMode; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string }; runtime: { running: boolean; serverTime: string; nextRunAt: string | null; todayClaimed: boolean; retryAvailable?: boolean; nextIsRetry?: boolean }; records: RunRecord[]; lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] } }
 type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'vrwanba'
-type ProviderConfig = { name: string; page: string; supportsPassword?: boolean; passwordOnly?: boolean; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; cookieCheck?: (data: Record<string, unknown>) => boolean; cookieFilter?: (key: string) => boolean }
+type ProviderConfig = { name: string; page: string; supportsPassword?: boolean; passwordOnly?: boolean; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; accountLabel?: string; accountPlaceholder?: string; accountHelp?: string; cookieCheck?: (data: Record<string, unknown>) => boolean; cookieFilter?: (key: string) => boolean }
 const providers: Record<Provider, ProviderConfig> = {
     laowang: { name: '老王论坛', page: 'https://laowang.vip/plugin.php?id=k_misign:sign', requiresFingerprint: true, cookieCheck: (data) => !!data.X9wU_2132_auth && !!data.X9wU_2132_saltkey },
     fnat: { name: 'FNAT', page: 'https://frp.fnat.cc/console/Sign', supportsPassword: true, requiresInsecureLogin: true, cookieCheck: (data) => !!data.PHPSESSID, cookieFilter: (key) => key === 'PHPSESSID' },
     xsijishe: { name: '司机社', page: 'https://xsijishe.net/k_misign-sign.html', cookieCheck: (data) => !!data.SgL6_2132_auth && !!data.SgL6_2132_saltkey },
     wnflb: { name: '万能福利吧', page: 'https://www.wnflb2023.com/plugin.php?id=fx_checkin:list', cookieCheck: (data) => Object.keys(data).some((key) => key.endsWith('_auth') && !!data[key.slice(0, -5) + '_saltkey']) },
-    vrmoo: { name: 'VR魔趣网', page: 'https://www.vrmoo.net', supportsPassword: true, passwordOnly: true },
+    vrmoo: { name: 'VR魔趣网', page: 'https://www.vrmoo.net', supportsPassword: true, passwordOnly: true, accountLabel: '登录邮箱', accountPlaceholder: '填写 VR魔趣网登录邮箱', accountHelp: '必须填写站点登录邮箱，不是昵称或论坛用户名。' },
     vrwanba: { name: 'VR玩吧', page: 'https://www.vrwanba.com', cookieCheck: (data) => Object.keys(data).some((key) => key.startsWith('wordpress_logged_in_')) }
 }
 const props = withDefaults(defineProps<{ provider?: Provider }>(), { provider: 'laowang' })
@@ -245,6 +246,9 @@ const requiresInsecureLogin = computed(() => providerConfig.value.requiresInsecu
 const requiresFingerprint = computed(() => providerConfig.value.requiresFingerprint === true)
 const siteName = computed(() => providerConfig.value.name)
 const signPage = computed(() => providerConfig.value.page)
+const accountLabel = computed(() => providerConfig.value.accountLabel || '站点用户名')
+const accountPlaceholder = computed(() => providerConfig.value.accountPlaceholder || (usesPassword.value ? `${siteName.value}登录账号或邮箱` : '需与 Cookie 对应的账号一致'))
+const accountHelp = computed(() => providerConfig.value.accountHelp || '')
 const state = ref<CheckinState | null>(null)
 const loading = ref(true),
     refreshing = ref(false),

@@ -19,7 +19,7 @@ pm2 start server/ecosystem.config.cjs --only game-req-checkin-local
 本地使用 FNAT 账号密码模式时还需 Python 3.9+ 和 PyPasser：
 
 ~~~powershell
-python -m pip install "PyPasser[vision]==1.1.0"
+python -m pip install "PyPasser[vision,speech]==1.1.0"
 $env:FNAT_PYTHON = "python"
 ~~~
 

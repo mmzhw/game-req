@@ -217,7 +217,7 @@ export class LaowangClient {
         }
         let response
         try {
-            response = await axios({ url: url.href, method, data, proxy: false, httpsAgent: this.agent, timeout: 15000, maxRedirects: 0, responseType: 'arraybuffer', maxContentLength: 4 * 1024 * 1024, maxBodyLength: 32768, validateStatus: () => true, headers: { 'User-Agent': USER_AGENT, Accept: '*/*', Cookie: this.cookieHeader(), Referer: SITE + SIGN_PAGE, ...(method === 'POST' ? { Origin: SITE, 'Content-Type': contentType } : {}) } })
+            response = await axios({ url: url.href, method, data, signal: this.config.signal, proxy: false, httpsAgent: this.agent, timeout: 15000, maxRedirects: 0, responseType: 'arraybuffer', maxContentLength: 4 * 1024 * 1024, maxBodyLength: 32768, validateStatus: () => true, headers: { 'User-Agent': USER_AGENT, Accept: '*/*', Cookie: this.cookieHeader(), Referer: SITE + SIGN_PAGE, ...(method === 'POST' ? { Origin: SITE, 'Content-Type': contentType } : {}) } })
         } catch (error) {
             const networkError = new CheckinError('NETWORK', error.code === 'ECONNABORTED' ? '站点请求超时' : '站点网络连接失败（' + (error.code || 'UNKNOWN') + '）')
             if (final) this.submissionTrace.error = networkError.message

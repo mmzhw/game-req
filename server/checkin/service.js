@@ -44,6 +44,18 @@ export function recordName(account, date) {
     )
 }
 const defaults = { enabled: false, time: '08:00', scheduleMode: 'fixed', randomStart: '08:00', randomEnd: '10:00', scheduleSeed: '', timeZone: TIME_ZONE, account: 'mmzhw51', authMode: 'cookie', cookie: '', password: '', allowInsecureLogin: false, fingerprint: '', proxy: '', activatedAt: null, credentialsUpdatedAt: null }
+const DEFAULT_EXECUTION_TIMEOUT_MS = 180000
+function withDeadline(task, timeoutMs, abort) {
+    let timer
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            reject(new CheckinError('EXECUTION_TIMEOUT', '签到任务执行超时，已中止'))
+            abort()
+        }, timeoutMs)
+        timer.unref?.()
+    })
+    return Promise.race([task, timeout]).finally(() => clearTimeout(timer))
+}
 function retryLock(file, record) {
     // Claim the failed attempt, not the new Cookie, so different credential saves cannot race.
     const attempt = createHash('sha256').update(record.attemptId || `${record.startedAt}|${record.finishedAt}`).digest('hex')
@@ -110,6 +122,10 @@ export class CheckinService {
             return !!config.account && !!config.password && (this.site.requiresInsecureLogin === false || config.allowInsecureLogin === true)
         }
         return !!config.cookie && (!this.site.requiresFingerprint || !!config.fingerprint)
+    }
+    executionTimeoutMs() {
+        const value = Number(this.site.executionTimeoutMs)
+        return Number.isSafeInteger(value) && value >= 10 && value <= 600000 ? value : DEFAULT_EXECUTION_TIMEOUT_MS
     }
     async saveConfig(input) {
         if (!input || typeof input !== 'object' || typeof input.enabled !== 'boolean' || !isTime(input.time)) throw new CheckinError('CONFIG_INVALID', '请选择每天执行时间，并设置自动签到开关')
@@ -194,13 +210,19 @@ export class CheckinService {
         return !lock || await lockExists(lock)
     }
     signRetry(config, date, record) {
-        if (this.site.id !== 'laowang' || record?.status !== 'failed' || record.phase !== 'finished' ||
-            record.checkinPosts !== 0 || record.submissionTrace) return null
-        const finished = Date.parse(record.finishedAt)
-        if (!Number.isFinite(finished)) return null
-        const nextHour = new Date((Math.floor(finished / 3600000) + 1) * 3600000)
+        const failedBeforeSubmit = record?.status === 'failed' && record.phase === 'finished' &&
+            record.checkinPosts === 0 && !record.submissionTrace
+        const staleBeforeSubmit = record?.status === 'running' && record.phase === 'reserved' &&
+            record.checkinPosts === 0 && !record.submissionTrace &&
+            this.clock().getTime() - Date.parse(record.startedAt) >= this.executionTimeoutMs()
+        if (!failedBeforeSubmit && !staleBeforeSubmit) return null
         const file = path.join(this.runsDir, recordName(config.account, date))
-        return { lock: retryLock(file, record), due: shanghaiDate(nextHour) === date ? nextHour : null }
+        const lock = retryLock(file, record)
+        if (this.site.id !== 'laowang') return { lock, due: null }
+        const finished = Date.parse(record.finishedAt)
+        if (!Number.isFinite(finished)) return { lock, due: null }
+        const nextHour = new Date((Math.floor(finished / 3600000) + 1) * 3600000)
+        return { lock, due: shanghaiDate(nextHour) === date ? nextHour : null }
     }
     async scheduleState(config, now) {
         const date = shanghaiDate(now)
@@ -251,13 +273,15 @@ export class CheckinService {
     }
     async inspect() {
         if (this.running) throw new CheckinError('BUSY', '正在签到，请稍后检查登录态')
+        const controller = new AbortController()
         const revision = this.config.credentialsUpdatedAt,
-            client = this.clientFactory({ ...this.config })
+            client = this.clientFactory({ ...this.config, signal: controller.signal })
         try {
-            const result = await client.inspect()
+            const result = await withDeadline(Promise.resolve().then(() => client.inspect()), this.executionTimeoutMs(), () => controller.abort())
             await this.saveSession(client, revision)
             return { account: result.account, signed: result.signed, counters: result.counters, checkedAt: this.clock().toISOString() }
         } finally {
+            controller.abort()
             client.close()
         }
     }
@@ -271,9 +295,9 @@ export class CheckinService {
         if (!this.credentialsReady(config)) throw new CheckinError('CONFIG_INVALID', '请先保存完整的登录信息')
         this.running = true
         const file = path.join(dir, recordName(config.account, date))
-        let record, client
+        let record, client, controller
         try {
-            const previous = (!draw && this.site.id === 'laowang') || (draw && source === 'manual')
+            const previous = !draw || source === 'manual'
                 ? await this.readRecord(config.account, date, dir) : null
             const signRetry = !draw && this.signRetry(config, date, previous)
             const mayRetrySign = signRetry && (source === 'manual' || (config.enabled && signRetry.due && this.clock() >= signRetry.due))
@@ -287,7 +311,7 @@ export class CheckinService {
                 throw error
             }
             record = { date, account: config.account, source, network: config.proxy ? 'proxy' : 'direct', status: 'running', phase: 'reserved', startedAt: this.clock().toISOString(), checkinPosts: 0, message: `正在检查登录态和${action}状态` }
-            if (!draw && this.site.id === 'laowang') record.attemptId = randomUUID()
+            if (!draw) record.attemptId = randomUUID()
             try {
                 await lock.writeFile(JSON.stringify({ date, account: config.account, startedAt: record.startedAt }))
                 await lock.sync()
@@ -295,11 +319,13 @@ export class CheckinService {
                 await lock.close()
             }
             await atomicWrite(file, record)
-            client = this.clientFactory(config)
+            controller = new AbortController()
+            client = this.clientFactory({ ...config, signal: controller.signal })
             let result
             try {
-                result = await (draw ? client.draw : client.execute).call(client, {
+                const task = (draw ? client.draw : client.execute).call(client, {
                     beforePost: async () => {
+                        if (controller.signal.aborted) throw new CheckinError('EXECUTION_TIMEOUT', '签到任务执行超时，已中止')
                         if (shanghaiDate(this.clock()) !== date) throw new CheckinError('DATE_CHANGED', '日期已变化，已停止提交')
                         // Persist before the only final POST so restarts cannot send it twice.
                         record.phase = 'post_reserved'
@@ -307,8 +333,10 @@ export class CheckinService {
                         record.message = '已保留本次提交，正在确认结果'
                         if (client.diagnostics?.length) record.diagnostics = [...client.diagnostics]
                         await atomicWrite(file, record)
+                        if (controller.signal.aborted) throw new CheckinError('EXECUTION_TIMEOUT', '签到任务执行超时，已中止')
                     }
                 })
+                result = await withDeadline(task, this.executionTimeoutMs(), () => controller.abort())
             } finally {
                 if (client.submissionTrace) record.submissionTrace = client.submissionTrace
                 if (client.diagnostics?.length) record.diagnostics = client.diagnostics
@@ -327,6 +355,7 @@ export class CheckinService {
             await atomicWrite(file, record)
             return { duplicate: false, record }
         } finally {
+            controller?.abort()
             client?.close()
             this.running = false
         }

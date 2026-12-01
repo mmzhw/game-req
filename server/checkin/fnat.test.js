@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { FnatClient, FNAT_SITE, parseFnatCookie, parseFnatPage } from './fnat.js'
+import { captchaFailure, FnatClient, FNAT_SITE, parseFnatCookie, parseFnatPage } from './fnat.js'
 
 const config = { cookie: 'PHPSESSID=test-session', account: 'example' }
 const page = '<p class="user-name mb-0">example</p><h6>您今天还没有签到哦</h6><p>总计已签到 86 天</p><script>const csrf_token = "abc123def456";</script>'
@@ -10,6 +10,16 @@ test('FNAT uses only the session cookie and checks the active account', () => {
     assert.throws(() => parseFnatCookie('PHPSESSID=one; PHPSESSID=two'), { code: 'COOKIE_INVALID' })
     assert.throws(() => parseFnatPage(page, 'another'), { code: 'ACCOUNT_MISMATCH' })
     assert.equal(parseFnatPage(page, config.account).counters.lxtdays, 86)
+})
+
+test('FNAT maps safe GeeTest diagnostics to actionable errors', () => {
+    assert.equal(captchaFailure('{"code":"DEPENDENCY","kind":"ImportError"}\n').code, 'CAPTCHA_DEPENDENCY')
+    assert.equal(captchaFailure('{"code":"RATE_LIMIT","kind":"RequestRateLimited"}\n').code, 'CAPTCHA_RATE_LIMIT')
+    assert.equal(captchaFailure('{"code":"NETWORK","kind":"RequestFailed"}\n').code, 'CAPTCHA_NETWORK')
+    const unsolved = captchaFailure('internal detail that must not escape\n{"code":"UNSOLVED","kind":"GeeTestSolveFailed"}\n')
+    assert.equal(unsolved.code, 'CAPTCHA_FAILED')
+    assert.match(unsolved.message, /4 次/)
+    assert.doesNotMatch(unsolved.message, /internal detail/)
 })
 
 test('FNAT prepares a fresh CSRF value and reserves one write before submitting', async () => {
@@ -40,6 +50,7 @@ test('FNAT password mode solves GeeTest only after the saved session expires', a
     const passwordConfig = { account: 'example', authMode: 'password', password: 'private-password', allowInsecureLogin: true, cookie: '' }
     const transport = {
         async get(url, options) {
+            assert.match(options.headers['User-Agent'], /Chrome\/144/)
             calls.push({ method: 'GET', url, cookie: options.headers.Cookie || '' })
             if (url === FNAT_SITE + '/console/Sign' && calls.filter((item) => item.url === url).length === 1) {
                 return { status: 302, headers: { location: '/auth/login/' } }
@@ -53,6 +64,7 @@ test('FNAT password mode solves GeeTest only after the saved session expires', a
             return { status: 200, headers: {}, data: page }
         },
         async post(url, body, options) {
+            assert.match(options.headers['User-Agent'], /Chrome\/144/)
             calls.push({ method: 'POST', url, body, cookie: options.headers.Cookie || '' })
             return { status: 302, headers: { location: './?status=200', 'set-cookie': ['PHPSESSID=logged-in-session; path=/'] } }
         }

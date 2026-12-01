@@ -81,6 +81,26 @@ class SiteClient {
     close() {
         this.agent?.destroy()
     }
+    async step(name, task) {
+        const started = Date.now()
+        try {
+            const result = await task()
+            this.diagnostics.push({ name, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, outcome: 'ok', ...(Number.isInteger(result?.status) ? { httpStatus: result.status } : {}) })
+            return result
+        } catch (error) {
+            const diagnostic = { name, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, outcome: 'error', code: error instanceof CheckinError ? error.code : 'INTERNAL', ...(Number.isInteger(error?.httpStatus) ? { httpStatus: error.httpStatus } : {}) }
+            this.diagnostics.push(diagnostic)
+            if (error instanceof CheckinError && !error.inspectionDiagnostic) {
+                error.inspectionDiagnostic = {
+                    stage: name,
+                    durationMs: diagnostic.durationMs,
+                    connection: this.agent ? '代理' : '直连',
+                    ...(diagnostic.httpStatus ? { upstreamStatus: diagnostic.httpStatus } : {})
+                }
+            }
+            throw error
+        }
+    }
     updateCookies(response) {
         for (const item of response.headers?.['set-cookie'] || []) {
             const first = item.split(';')[0]
@@ -102,6 +122,7 @@ class SiteClient {
                 data: body,
                 params,
                 headers: { 'User-Agent': USER_AGENT, Referer: referer, ...(this.cookieHeader() ? { Cookie: this.cookieHeader() } : {}), ...headers },
+                signal: this.config.signal,
                 timeout: 30000,
                 maxRedirects: 0,
                 maxContentLength: 2 * 1024 * 1024,
@@ -115,7 +136,11 @@ class SiteClient {
         }
         this.updateCookies(response)
         if (response.status >= 300 && response.status < 400) throw new CheckinError('SESSION_EXPIRED', '登录态已失效，请重新获取登录信息')
-        if (!statuses.includes(response.status)) throw new CheckinError('HTTP_ERROR', `站点返回 HTTP ${response.status}`)
+        if (!statuses.includes(response.status)) {
+            const error = new CheckinError('HTTP_ERROR', `站点返回 HTTP ${response.status}`)
+            error.httpStatus = response.status
+            throw error
+        }
         return response
     }
     reserveTrace(method, path, contentType, fields = []) {
@@ -151,11 +176,17 @@ export class XsijisheClient extends SiteClient {
     }
     async page(initialize = false) {
         if (initialize) {
-            const initial = await this.request('GET', '/k_misign-sign.html', { statuses: [200, 403] })
-            if (typeof initial.data === 'string' && /<title>\s*Just a moment/i.test(initial.data)) throw new CheckinError('ACCESS_BLOCKED', '司机社要求人机验证，请重新获取 Cookie')
+            await this.step('初始化司机社会话', async () => {
+                const initial = await this.request('GET', '/k_misign-sign.html', { statuses: [200, 403] })
+                if (typeof initial.data === 'string' && /<title>\s*Just a moment/i.test(initial.data)) throw new CheckinError('ACCESS_BLOCKED', '司机社要求人机验证，请重新获取 Cookie')
+                return initial
+            })
             await delay(2000)
         }
-        return parseXsijishePage((await this.request('GET', '/k_misign-sign.html')).data, this.config.account)
+        return this.step('读取司机社签到状态', async () => {
+            const response = await this.request('GET', '/k_misign-sign.html')
+            return parseXsijishePage(response.data, this.config.account)
+        })
     }
     async inspect() {
         const { account, signed, counters } = await this.page(true)
@@ -176,7 +207,7 @@ export class XsijisheClient extends SiteClient {
 }
 
 export function parseWnflbPage(html, account) {
-    if (typeof html !== 'string' || /您尚未登录，无法进行此操作|member\.php\?mod=logging/i.test(html)) throw new CheckinError('SESSION_EXPIRED', '万能福利吧登录态已失效，请重新获取 Cookie')
+    if (typeof html !== 'string' || /您尚未登录，无法进行此操作|member\.php\?mod=logging(?:&amp;|&)action=login/i.test(html)) throw new CheckinError('SESSION_EXPIRED', '万能福利吧登录态已失效，请重新获取 Cookie')
     const formhash = html.match(/formhash=([a-z0-9]+)/i)?.[1]
     const unsigned = html.includes('今天签到了吗？')
     const total = html.match(/累计签到[\s\S]{0,120}?([0-9]+)/)?.[1]
@@ -191,7 +222,10 @@ export class WnflbClient extends SiteClient {
         super(config, { site: WNFLB_SITE, transport, cookieParser: parseWnflbCookie })
     }
     async page() {
-        return parseWnflbPage((await this.request('GET', '/plugin.php?id=fx_checkin%3Alist')).data, this.config.account)
+        return this.step('读取万能福利吧签到状态', async () => {
+            const response = await this.request('GET', '/plugin.php?id=fx_checkin%3Alist')
+            return parseWnflbPage(response.data, this.config.account)
+        })
     }
     async inspect() {
         const { account, signed, counters } = await this.page()
@@ -225,7 +259,16 @@ export class VrmooClient extends SiteClient {
     }
     async login() {
         const body = new URLSearchParams({ username: this.config.account, password: this.config.password }).toString()
-        const response = await this.request('POST', '/wp-json/jwt-auth/v1/token', { body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } })
+        let response
+        try {
+            response = await this.step('登录 VR魔趣网', () => this.request('POST', '/wp-json/jwt-auth/v1/token', { body, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }))
+        } catch (error) {
+            if (!(error instanceof CheckinError) || error.code !== 'HTTP_ERROR' || error.httpStatus !== 403) throw error
+            const rejected = new CheckinError('LOGIN_REJECTED', 'VR魔趣网拒绝登录（HTTP 403），请填写站点登录邮箱和密码，并确认账号未触发风控')
+            rejected.httpStatus = 403
+            rejected.inspectionDiagnostic = error.inspectionDiagnostic
+            throw rejected
+        }
         const token = response.data?.token
         if (typeof token !== 'string' || token.length < 20 || token.length > 8192) throw new CheckinError('LOGIN_FAILED', 'VR魔趣网账号密码登录失败')
         this.token = token
@@ -233,7 +276,8 @@ export class VrmooClient extends SiteClient {
     }
     async mission(path) {
         if (!this.token) await this.login()
-        return this.request('POST', path, { headers: { Authorization: `Bearer ${this.token}` } })
+        const stage = path.endsWith('/userMission') ? '提交 VR魔趣网签到' : '读取 VR魔趣网签到状态'
+        return this.step(stage, () => this.request('POST', path, { headers: { Authorization: `Bearer ${this.token}` } }))
     }
     async state() {
         const response = await this.mission('/wp-json/b2/v1/getUserMission')
@@ -261,10 +305,14 @@ export class VrmooClient extends SiteClient {
 }
 
 function parseVrwanbaBalance(html, account) {
-    if (typeof html !== 'string' || /\/user-sign|登录后可见|name=["']log["']/i.test(html)) throw new CheckinError('SESSION_EXPIRED', 'VR玩吧登录态已失效，请重新获取 Cookie')
+    if (typeof html !== 'string' || /登录后可见|name=["']log["']/i.test(html)) throw new CheckinError('SESSION_EXPIRED', 'VR玩吧登录态已失效，请重新获取 Cookie')
     const points = html.match(/<div class=["']flex jsb["']><span class=["'][^"']*c-yellow[^"']*["']>(\d+)/i)?.[1]
     if (!points) throw new CheckinError('UNKNOWN_STATE', '未能读取 VR玩吧积分页面')
-    return { account, signed: false, counters: null, points: Number(points) }
+    const nonce = html.match(/\bform-action=["']user_checkin["'][^>]*\bform-data=["'][^"']*(?:&quot;|\\?")_wpnonce(?:&quot;|\\?")\s*:\s*(?:&quot;|\\?")([A-Za-z0-9_-]{6,128})/i)?.[1]
+    const visible = html.replace(/\sed-text=(["'])[^"']*\1/gi, '')
+    const signed = />[^<]{0,30}(?:今日|今天)?已(?:经)?签到[^<]{0,30}</i.test(visible)
+    if (signed === !!nonce) throw new CheckinError('UNKNOWN_STATE', '未能确认 VR玩吧今日签到状态')
+    return { account, signed, counters: null, points: Number(points), nonce }
 }
 
 export class VrwanbaClient extends SiteClient {
@@ -272,7 +320,10 @@ export class VrwanbaClient extends SiteClient {
         super(config, { site: VRWANBA_SITE, transport, cookieParser: parseVrwanbaCookie })
     }
     async balance() {
-        return parseVrwanbaBalance((await this.request('GET', '/user/balance')).data, this.config.account)
+        return this.step('读取 VR玩吧积分状态', async () => {
+            const response = await this.request('GET', '/user/balance')
+            return parseVrwanbaBalance(response.data, this.config.account)
+        })
     }
     async inspect() {
         const { account, signed, counters } = await this.balance()
@@ -280,14 +331,22 @@ export class VrwanbaClient extends SiteClient {
     }
     async execute({ beforePost }) {
         const before = await this.balance()
+        if (before.signed) return { status: 'skipped', message: 'VR玩吧今日已签到', checkinPosts: 0 }
         await beforePost()
-        const body = new URLSearchParams({ action: 'user_checkin' }).toString()
-        this.reserveTrace('POST', '/wp-admin/admin-ajax.php', 'application/x-www-form-urlencoded', ['action'])
-        const submitted = await this.request('POST', '/wp-admin/admin-ajax.php', { body, headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest' } })
+        const body = new URLSearchParams({ action: 'user_checkin', _wpnonce: before.nonce }).toString()
+        this.reserveTrace('POST', '/wp-admin/admin-ajax.php', 'application/x-www-form-urlencoded', ['action', '_wpnonce'])
+        const submitted = await this.step('提交 VR玩吧签到', () => this.request('POST', '/wp-admin/admin-ajax.php', {
+            body,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Origin: VRWANBA_SITE },
+            referer: VRWANBA_SITE + '/user/balance'
+        }))
         this.finishTrace(submitted)
         const message = String(submitted.data?.msg || submitted.data?.data?.msg || '')
-        if (!message || /登录|失效|错误|失败|验证|频繁/.test(message)) throw new CheckinError('UNCONFIRMED', 'VR玩吧未返回可识别的签到结果')
+        if (!/签到成功|签到完成|(?:今日|今天)?已(?:经)?签到|已经签过到/.test(message)) {
+            throw new CheckinError('UNCONFIRMED', `VR玩吧未确认签到成功：${message.slice(0, 80) || '空响应'}`)
+        }
         const after = await this.balance()
+        if (!after.signed) throw new CheckinError('UNCONFIRMED', 'VR玩吧签到请求已发送，但回查未确认成功')
         return { status: 'success', message: `VR玩吧：${message.slice(0, 120)}，当前积分 ${after.points}`, checkinPosts: 1 }
     }
 }

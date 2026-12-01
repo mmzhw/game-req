@@ -14,7 +14,7 @@ const id = 'f'.repeat(32)
 const version = '3.6.0'
 const manifest = (kind) => ['release.json', JSON.stringify({ schema: 1, kind, version })]
 const page = ['dist/index.html', '<!doctype html>']
-const runtime = [['runtime/server.js', 'export {}'], ['runtime/package.json', JSON.stringify({ type: 'module', version })], ['runtime/pnpm-lock.yaml', 'lockfileVersion: "9.0"'], ['runtime/checkin/service.js', 'export {}']]
+const runtime = [['runtime/server.js', 'export {}'], ['runtime/package.json', JSON.stringify({ type: 'module', version })], ['runtime/pnpm-lock.yaml', 'lockfileVersion: "9.0"'], ['runtime/checkin/service.js', 'export {}'], ['runtime/checkin/geetest_solver.py', 'print("ok")']]
 
 async function fixture(t, entries) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-release-'))
@@ -42,6 +42,7 @@ test('server bundle stages separating runtime, modules and lockfile from static 
     assert.deepEqual(await stageBundle(file, directory, 'server', id), { kind: 'server', version })
     assert.deepEqual(await readJson(path.join(directory, 'next/runtime/.release.json')), { id, version })
     assert.equal(await fs.readFile(path.join(directory, 'next/runtime/checkin/service.js'), 'utf8'), 'export {}')
+    assert.equal(await fs.readFile(path.join(directory, 'next/runtime/checkin/geetest_solver.py'), 'utf8'), 'print("ok")')
 })
 
 test('front-end entry rejects server payload and service entry rejects an incomplete package', async (t) => {
