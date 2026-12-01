@@ -215,7 +215,13 @@ export class CheckinService {
         const staleBeforeSubmit = record?.status === 'running' && record.phase === 'reserved' &&
             record.checkinPosts === 0 && !record.submissionTrace &&
             this.clock().getTime() - Date.parse(record.startedAt) >= this.executionTimeoutMs()
-        if (!failedBeforeSubmit && !staleBeforeSubmit) return null
+        const legacyVrwanbaRejection = this.site.id === 'vrwanba' && record?.status === 'success' && record.phase === 'finished' &&
+            record.checkinPosts === 1 && record.submissionTrace?.request?.method === 'POST' &&
+            record.submissionTrace.request.url === 'https://www.vrwanba.com/wp-admin/admin-ajax.php' &&
+            Array.isArray(record.submissionTrace.request.fields) && record.submissionTrace.request.fields.length === 1 &&
+            record.submissionTrace.request.fields[0] === 'action' && record.submissionTrace.response?.status === 200 &&
+            /环境异常，请刷新页面后稍候再试/.test(record.submissionTrace.response.body?.text || '')
+        if (!failedBeforeSubmit && !staleBeforeSubmit && !legacyVrwanbaRejection) return null
         const file = path.join(this.runsDir, recordName(config.account, date))
         const lock = retryLock(file, record)
         if (this.site.id !== 'laowang') return { lock, due: null }

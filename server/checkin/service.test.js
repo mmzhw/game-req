@@ -211,6 +211,48 @@ test('unknown POST outcome stays locked across restarts', async (t) => {
     assert.equal(calls.posts, 1)
 })
 
+test('legacy VR Play environment rejection allows one guarded manual compensation', async (t) => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-vrwanba-retry-'))
+    t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+    const now = new Date('2026-11-24T00:00:00Z')
+    let posts = 0
+    const service = await new CheckinService({
+        dataDir,
+        clock: () => now,
+        site: { id: 'vrwanba', name: 'VR玩吧', url: 'https://www.vrwanba.com', requiresFingerprint: false, parseCookie: () => new Map([['wordpress_logged_in_test', 'session']]) },
+        clientFactory: (config) => ({
+            cookieHeader: () => config.cookie,
+            close() {},
+            async execute({ beforePost }) {
+                await beforePost()
+                posts++
+                return { status: 'success', message: 'VR玩吧签到成功，当前积分 2213', checkinPosts: 1 }
+            }
+        })
+    }).init()
+    await service.saveConfig({ enabled: false, time: '08:00', account, cookie })
+    const file = path.join(dataDir, 'vrwanba', 'runs', recordName(account, '2026-11-24'))
+    const legacy = {
+        date: '2026-11-24', account, attemptId: 'legacy-vrwanba-attempt', source: 'manual', status: 'success', phase: 'finished',
+        startedAt: '2026-11-24T00:00:00.000Z', finishedAt: '2026-11-24T00:00:01.000Z', checkinPosts: 1,
+        message: 'VR玩吧：环境异常，请刷新页面后稍候再试，当前积分 2208',
+        submissionTrace: {
+            request: { method: 'POST', url: 'https://www.vrwanba.com/wp-admin/admin-ajax.php', fields: ['action'] },
+            response: { status: 200, body: { kind: 'text', text: '{"msg":"环境异常，请刷新页面后稍候再试"}' } }
+        }
+    }
+    await fs.writeFile(file, JSON.stringify(legacy))
+    await fs.writeFile(file + '.lock', JSON.stringify({ date: legacy.date, account, startedAt: legacy.startedAt }))
+    const state = await service.state()
+    assert.equal(state.runtime.retryAvailable, true)
+    assert.equal(state.runtime.todayClaimed, false)
+    const retry = await service.run('manual')
+    assert.equal(retry.record.status, 'success')
+    assert.equal(posts, 1)
+    assert.equal((await service.run('manual')).duplicate, true)
+    assert.equal(posts, 1)
+})
+
 test('final request trace records the actual redirect and empty body without credentials', async (t) => {
     const action = '/plugin.php?id=k_misign:sign&operation=qiandao&formhash=secret987'
     const data = new URLSearchParams({ 'clicaptcha-submit-info': 'private-test-verification', fingerprint }).toString()
