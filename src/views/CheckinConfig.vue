@@ -92,6 +92,31 @@
                             <el-checkbox v-model="form.allowInsecureLogin" class="risk-confirm">我确认并允许通过 FNAT 当前的 HTTP 登录入口自动登录</el-checkbox>
                         </template>
                     </template>
+                    <template v-if="supportsQdFallback">
+                        <el-divider />
+                        <el-form-item label="QD 官方任务后备">
+                            <el-switch v-model="form.qdFallbackEnabled" active-text="启用" inactive-text="关闭" />
+                            <p class="field-help">仅当司机社直连被 Cloudflare 明确阻断时使用；仍受本项目每日一次锁保护。</p>
+                        </el-form-item>
+                        <template v-if="form.qdFallbackEnabled">
+                            <el-alert title="后备会登录你自己的 QD 平台，并调用其受保护的单任务执行入口。请只填写可信的 HTTPS QD 实例。" type="warning" :closable="false" show-icon class="login-warning" />
+                            <el-form-item label="QD 平台地址">
+                                <el-input v-model="form.qdUrl" :placeholder="state?.config.hasQdConfig ? '配置已保存，留空会保留' : '例如 https://qd.example.com/'" />
+                            </el-form-item>
+                            <div class="form-row">
+                                <el-form-item label="QD 任务 ID">
+                                    <el-input v-model="form.qdTaskId" inputmode="numeric" :placeholder="state?.config.hasQdConfig ? '配置已保存，留空会保留' : '任务执行地址中的数字 ID'" />
+                                </el-form-item>
+                                <el-form-item label="QD 登录邮箱">
+                                    <el-input v-model="form.qdEmail" autocomplete="username" :placeholder="state?.config.hasQdConfig ? '配置已保存，留空会保留' : 'QD 平台登录邮箱'" />
+                                </el-form-item>
+                            </div>
+                            <el-form-item label="QD 登录密码">
+                                <el-input v-model="form.qdPassword" type="password" show-password autocomplete="new-password" :placeholder="state?.config.hasQdPassword ? '密码已保存，留空会保留' : '输入 QD 平台登录密码'" />
+                                <p class="field-help">密码只保存在后台签到数据目录，状态接口和执行记录不会返回原文。</p>
+                            </el-form-item>
+                        </template>
+                    </template>
                     <el-collapse class="advanced-settings">
                         <el-collapse-item title="网络与首次配置" name="network">
                             <el-form-item label="代理地址（留空直连）">
@@ -116,7 +141,7 @@
                         </el-form-item>
                         <el-button :loading="drawing" :disabled="!state.config.credentialsReady || state.runtime.running || state.lottery.todayClaimed || running" @click="run(true)">立即免费抽奖</el-button>
                     </template>
-                    <el-alert v-if="inspection" :type="inspection.signed ? 'success' : 'info'" :title="inspection.account + ' · ' + (inspection.signed ? '今日已签到' : '登录有效，今日尚未签到') + (inspection.counters ? ' · ' + counterSummary(inspection.counters) : '')" :closable="false" show-icon />
+                    <el-alert v-if="inspection" :type="inspection.signed ? 'success' : 'info'" :title="inspection.account + ' · ' + (inspection.message || (inspection.signed ? '今日已签到' : '登录有效，今日尚未签到')) + (inspection.counters ? ' · ' + counterSummary(inspection.counters) : '')" :closable="false" show-icon />
                 </el-form>
             </el-card>
 
@@ -224,13 +249,13 @@ type DiagnosticStep = { name: string; startedAt: string; durationMs: number; out
 type RunRecord = { date: string; account: string; source: string; status: string; message: string; startedAt: string; finishedAt?: string; checkinPosts: number; responseStatus?: number | null; submissionTrace?: SubmissionTrace; code?: string; network?: 'direct' | 'proxy'; diagnostics?: DiagnosticStep[]; before?: Counters; after?: Counters }
 type ScheduleMode = 'fixed' | 'random'
 type AuthMode = 'cookie' | 'password'
-type CheckinState = { config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; account: string; authMode?: AuthMode; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string }; runtime: { running: boolean; serverTime: string; nextRunAt: string | null; todayClaimed: boolean; retryAvailable?: boolean; nextIsRetry?: boolean }; records: RunRecord[]; lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] } }
+type CheckinState = { config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; account: string; authMode?: AuthMode; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string; qdFallbackEnabled?: boolean; hasQdConfig?: boolean; hasQdPassword?: boolean; qdFallbackReady?: boolean }; runtime: { running: boolean; serverTime: string; nextRunAt: string | null; todayClaimed: boolean; retryAvailable?: boolean; nextIsRetry?: boolean }; records: RunRecord[]; lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] } }
 type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'vrwanba'
-type ProviderConfig = { name: string; page: string; supportsPassword?: boolean; passwordOnly?: boolean; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; accountLabel?: string; accountPlaceholder?: string; accountHelp?: string; cookieCheck?: (data: Record<string, unknown>) => boolean; cookieFilter?: (key: string) => boolean }
+type ProviderConfig = { name: string; page: string; supportsPassword?: boolean; passwordOnly?: boolean; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; supportsQdFallback?: boolean; accountLabel?: string; accountPlaceholder?: string; accountHelp?: string; cookieCheck?: (data: Record<string, unknown>) => boolean; cookieFilter?: (key: string) => boolean }
 const providers: Record<Provider, ProviderConfig> = {
     laowang: { name: '老王论坛', page: 'https://laowang.vip/plugin.php?id=k_misign:sign', requiresFingerprint: true, cookieCheck: (data) => !!data.X9wU_2132_auth && !!data.X9wU_2132_saltkey },
     fnat: { name: 'FNAT', page: 'https://frp.fnat.cc/console/Sign', supportsPassword: true, requiresInsecureLogin: true, cookieCheck: (data) => !!data.PHPSESSID, cookieFilter: (key) => key === 'PHPSESSID' },
-    xsijishe: { name: '司机社', page: 'https://xsijishe.net/k_misign-sign.html', cookieCheck: (data) => !!data.SgL6_2132_auth && !!data.SgL6_2132_saltkey },
+    xsijishe: { name: '司机社', page: 'https://xsijishe.net/k_misign-sign.html', supportsQdFallback: true, cookieCheck: (data) => !!data.SgL6_2132_auth && !!data.SgL6_2132_saltkey },
     wnflb: { name: '万能福利吧', page: 'https://www.wnflb2023.com/plugin.php?id=fx_checkin:list', cookieCheck: (data) => Object.keys(data).some((key) => key.endsWith('_auth') && !!data[key.slice(0, -5) + '_saltkey']) },
     vrmoo: { name: 'VR魔趣网', page: 'https://www.vrmoo.net', supportsPassword: true, passwordOnly: true, accountLabel: '登录邮箱', accountPlaceholder: '填写 VR魔趣网登录邮箱', accountHelp: '必须填写站点登录邮箱，不是昵称或论坛用户名。' },
     vrwanba: { name: 'VR玩吧', page: 'https://www.vrwanba.com', cookieCheck: (data) => Object.keys(data).some((key) => key.startsWith('wordpress_logged_in_')) }
@@ -244,6 +269,7 @@ const passwordOnly = computed(() => providerConfig.value.passwordOnly === true)
 const usesPassword = computed(() => passwordOnly.value || (supportsPassword.value && form.authMode === 'password'))
 const requiresInsecureLogin = computed(() => providerConfig.value.requiresInsecureLogin === true)
 const requiresFingerprint = computed(() => providerConfig.value.requiresFingerprint === true)
+const supportsQdFallback = computed(() => providerConfig.value.supportsQdFallback === true)
 const siteName = computed(() => providerConfig.value.name)
 const signPage = computed(() => providerConfig.value.page)
 const accountLabel = computed(() => providerConfig.value.accountLabel || '站点用户名')
@@ -259,7 +285,7 @@ const loading = ref(true),
 const error = ref(''),
     helperDialog = ref(false),
     helperReady = ref(false)
-const inspection = ref<{ account: string; signed: boolean; counters: Counters | null } | null>(null)
+const inspection = ref<{ account: string; signed: boolean | null; counters: Counters | null; message?: string } | null>(null)
 const requestDialog = ref(false)
 const inspectionDialog = ref(false)
 const inspectionFailure = ref('')
@@ -268,7 +294,7 @@ const selectedRecord = ref<RunRecord | null>(null)
 const selectedAction = ref('签到')
 const diagnosticCopyInput = ref<HTMLTextAreaElement | null>(null)
 const localOrigin = window.location.origin
-const form = reactive({ enabled: false, lotteryEnabled: false, time: '08:00', scheduleMode: 'fixed' as ScheduleMode, randomStart: '08:00', randomEnd: '10:00', account: 'mmzhw51', authMode: 'cookie' as AuthMode, cookie: '', password: '', allowInsecureLogin: false, proxy: '', fingerprint: '' })
+const form = reactive({ enabled: false, lotteryEnabled: false, time: '08:00', scheduleMode: 'fixed' as ScheduleMode, randomStart: '08:00', randomEnd: '10:00', account: 'mmzhw51', authMode: 'cookie' as AuthMode, cookie: '', password: '', allowInsecureLogin: false, proxy: '', fingerprint: '', qdFallbackEnabled: false, qdUrl: '', qdTaskId: '', qdEmail: '', qdPassword: '' })
 const latest = computed(() => state.value?.records[0])
 const diagnosticSections = computed(() => {
     const record = selectedRecord.value
@@ -378,8 +404,8 @@ async function refresh(initial = false, quiet = false) {
         if (requestedProvider !== provider.value) return
         state.value = nextState
         if (initial && state.value) {
-            const { enabled, time, scheduleMode = 'fixed', randomStart = '08:00', randomEnd = '10:00', account, authMode = 'cookie', allowInsecureLogin = false, proxy } = state.value.config
-            Object.assign(form, { enabled, time, scheduleMode, randomStart, randomEnd, account, authMode, allowInsecureLogin, proxy, lotteryEnabled: state.value.lottery?.enabled ?? false })
+            const { enabled, time, scheduleMode = 'fixed', randomStart = '08:00', randomEnd = '10:00', account, authMode = 'cookie', allowInsecureLogin = false, proxy, qdFallbackEnabled = false } = state.value.config
+            Object.assign(form, { enabled, time, scheduleMode, randomStart, randomEnd, account, authMode, allowInsecureLogin, proxy, qdFallbackEnabled, qdUrl: '', qdTaskId: '', qdEmail: '', qdPassword: '', lotteryEnabled: state.value.lottery?.enabled ?? false })
         }
         helperReady.value = document.body.getAttribute('get-cookie') === 'true'
         error.value = ''
@@ -400,6 +426,7 @@ async function save() {
         form.lotteryEnabled = state.value?.lottery?.enabled ?? false
         form.cookie = ''
         form.password = ''
+        form.qdPassword = ''
         form.fingerprint = ''
         inspection.value = null
         ElMessage.success('配置已保存')
