@@ -231,6 +231,16 @@ export class CheckinService {
         if (!failedBeforeSubmit && !staleBeforeSubmit && !legacyVrwanbaRejection) return null
         const file = path.join(this.runsDir, recordName(config.account, date))
         const lock = retryLock(file, record)
+        if (this.site.id === 'xsijishe') {
+            if (!['ACCESS_BLOCKED', 'NETWORK'].includes(record.code)) return { lock, due: null }
+            const retryCount = Number.isSafeInteger(record.retryCount) ? record.retryCount : 0
+            if (retryCount >= 5) return { lock, due: null }
+            const finished = Date.parse(record.finishedAt)
+            if (!Number.isFinite(finished)) return { lock, due: null }
+            const interval = 10 * 60 * 1000
+            const nextWindow = new Date((Math.floor(finished / interval) + 1) * interval)
+            return { lock, due: shanghaiDate(nextWindow) === date ? nextWindow : null }
+        }
         if (this.site.id !== 'laowang') return { lock, due: null }
         const finished = Date.parse(record.finishedAt)
         if (!Number.isFinite(finished)) return { lock, due: null }
@@ -324,7 +334,10 @@ export class CheckinService {
                 throw error
             }
             record = { date, account: config.account, source, network: config.proxy ? 'proxy' : 'direct', status: 'running', phase: 'reserved', startedAt: this.clock().toISOString(), checkinPosts: 0, message: `正在检查登录态和${action}状态` }
-            if (!draw) record.attemptId = randomUUID()
+            if (!draw) {
+                record.attemptId = randomUUID()
+                if (this.site.id === 'xsijishe') record.retryCount = mayRetrySign ? (Number.isSafeInteger(previous?.retryCount) ? previous.retryCount : 0) + 1 : 0
+            }
             try {
                 await lock.writeFile(JSON.stringify({ date, account: config.account, startedAt: record.startedAt }))
                 await lock.sync()
@@ -380,7 +393,7 @@ export class CheckinService {
             date = shanghaiDate(now),
             due = dailyDue(config, date)
         const scheduledToday = now >= due && new Date(config.activatedAt || now) <= due
-        if (!scheduledToday && this.site.id !== 'laowang') return
+        if (!scheduledToday && !['laowang', 'xsijishe'].includes(this.site.id)) return
         const signed = await this.readRecord(config.account, date)
         const retry = this.signRetry(config, date, signed)
         const retryDue = retry?.due && now >= retry.due && !(await lockExists(retry.lock))

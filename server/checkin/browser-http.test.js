@@ -51,6 +51,30 @@ test('browser transport keeps a Chrome session, proxy and cookie jar without exp
     assert.equal(closed, true)
 })
 
+test('browser transport preserves an explicit template user agent only when requested', async () => {
+    let requestHeaders
+    const transport = new BrowserHttpTransport({
+        origin: 'https://forum.example',
+        preserveUserAgent: true,
+        sessionFactory: async () => ({
+            setCookie() {},
+            getCookies() { return {} },
+            async fetch(_url, init) {
+                requestHeaders = init.headers
+                return new Response('ok', { status: 200, headers: { 'content-type': 'text/plain' } })
+            },
+            async close() {}
+        })
+    })
+    await transport.request({
+        method: 'GET',
+        url: 'https://forum.example/sign',
+        headers: { 'User-Agent': 'HeadlessChrome/144.0.0.0' }
+    })
+    assert.equal(requestHeaders.get('user-agent'), 'HeadlessChrome/144.0.0.0')
+    transport.close()
+})
+
 test('browser transport falls back to one direct session when the configured proxy tunnel cannot be established', async () => {
     const options = []
     let firstClosed = false

@@ -51,6 +51,21 @@ test('driver community maps an initialization HTTP 403 to a human-verification e
     })
 })
 
+test('driver community mirrors the QD initialization and readback request headers', async () => {
+    const calls = []
+    const unsigned = '<a class="author">driver</a><p>您今天还没有签到</p><input name="formhash" value="a1b2c3d4">'
+    const client = new XsijisheClient({ account: 'driver', cookie: xsCookie }, transport(async (options) => {
+        calls.push(options)
+        return { status: 200, headers: {}, data: unsigned }
+    }))
+    const result = await client.inspect()
+    assert.equal(result.signed, false)
+    assert.equal(calls.length, 2)
+    assert.match(calls[0].headers['User-Agent'], /HeadlessChrome\/144/)
+    assert.equal('Referer' in calls[0].headers, false)
+    assert.equal(calls[1].headers.Referer, 'https://xsijishe.net/k_misign-sign.html')
+})
+
 test('driver community reserves its single write and confirms by readback', async () => {
     const client = new XsijisheClient({ account: 'driver', cookie: xsCookie })
     const pages = [
@@ -59,8 +74,10 @@ test('driver community reserves its single write and confirms by readback', asyn
     ]
     const order = []
     client.page = async () => pages.shift()
-    client.request = async (method, requestPath) => {
+    client.request = async (method, requestPath, options) => {
         order.push(`${method} ${requestPath}`)
+        assert.equal(options.referer, 'https://xsijishe.net/k_misign-sign.html')
+        assert.equal(options.headers['X-Requested-With'], 'XMLHttpRequest')
         return { status: 200, headers: {}, data: '' }
     }
     const result = await client.execute({ beforePost: async () => order.push('reserved') })

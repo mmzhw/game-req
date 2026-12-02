@@ -22,9 +22,10 @@ function cookiePairs(value) {
 }
 
 export class BrowserHttpTransport {
-    constructor({ origin, proxy = '', sessionFactory = createSession } = {}) {
+    constructor({ origin, proxy = '', preserveUserAgent = false, sessionFactory = createSession } = {}) {
         this.origin = new URL(origin).origin
         this.proxy = proxy
+        this.preserveUserAgent = preserveUserAgent
         this.sessionFactory = sessionFactory
         this.sessionPromise = null
         this.directFallback = false
@@ -62,7 +63,7 @@ export class BrowserHttpTransport {
         for (const [name, value] of Object.entries(options.headers || {})) {
             if (value === undefined || value === null) continue
             if (name.toLowerCase() === 'cookie') cookieHeader = String(value)
-            else if (name.toLowerCase() !== 'user-agent') headers.set(name, String(value))
+            else if (name.toLowerCase() !== 'user-agent' || this.preserveUserAgent) headers.set(name, String(value))
         }
         for (const [name, value] of cookiePairs(cookieHeader)) session.setCookie(name, value, this.origin)
 

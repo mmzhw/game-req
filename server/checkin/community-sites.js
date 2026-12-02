@@ -10,6 +10,8 @@ export const VRMOO_SITE = 'https://www.vrmoo.net'
 export const VRWANBA_SITE = 'https://www.vrwanba.com'
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36'
+const XSIJISHE_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/144.0.0.0 Safari/537.36'
+const XSIJISHE_SIGN_PAGE = XSIJISHE_SITE + '/k_misign-sign.html'
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const COOKIE_VALUE = /^[\x20-\x3A\x3C-\x7E]*$/
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -67,11 +69,12 @@ function responseBody(data) {
 }
 
 class SiteClient {
-    constructor(config, { site, transport = axios, cookieParser = null } = {}) {
+    constructor(config, { site, transport = axios, cookieParser = null, userAgent = USER_AGENT } = {}) {
         this.config = config
         this.site = site
         this.transport = transport
         this.cookieParser = cookieParser
+        this.userAgent = userAgent
         this.cookies = cookieParser && config.cookie ? cookieParser(config.cookie) : new Map()
         this.agent = config.proxy ? new HttpsProxyAgent(config.proxy) : undefined
         this.diagnostics = []
@@ -126,7 +129,7 @@ class SiteClient {
                 url: url.href,
                 data: body,
                 params,
-                headers: { 'User-Agent': USER_AGENT, Referer: referer, ...(this.cookieHeader() ? { Cookie: this.cookieHeader() } : {}), ...headers },
+                headers: { 'User-Agent': this.userAgent, ...(referer ? { Referer: referer } : {}), ...(this.cookieHeader() ? { Cookie: this.cookieHeader() } : {}), ...headers },
                 signal: this.config.signal,
                 timeout: 30000,
                 maxRedirects: 0,
@@ -177,12 +180,17 @@ export function parseXsijishePage(html, account) {
 
 export class XsijisheClient extends SiteClient {
     constructor(config, transport = null) {
-        super(config, { site: XSIJISHE_SITE, transport: transport || createBrowserHttpTransport({ origin: XSIJISHE_SITE, proxy: config.proxy }), cookieParser: parseXsijisheCookie })
+        super(config, {
+            site: XSIJISHE_SITE,
+            transport: transport || createBrowserHttpTransport({ origin: XSIJISHE_SITE, proxy: config.proxy, preserveUserAgent: true }),
+            cookieParser: parseXsijisheCookie,
+            userAgent: XSIJISHE_USER_AGENT
+        })
     }
     async page(initialize = false) {
         if (initialize) {
             await this.step('初始化司机社会话', async () => {
-                const initial = await this.request('GET', '/k_misign-sign.html', { statuses: [200, 403] })
+                const initial = await this.request('GET', '/k_misign-sign.html', { statuses: [200, 403], referer: null })
                 if (initial.status === 403 || (typeof initial.data === 'string' && /<title>\s*Just a moment/i.test(initial.data))) {
                     const error = new CheckinError('ACCESS_BLOCKED', '司机社要求人机验证，请重新获取 Cookie')
                     if (initial.status === 403) error.httpStatus = 403
@@ -193,7 +201,7 @@ export class XsijisheClient extends SiteClient {
             await delay(2000)
         }
         return this.step('读取司机社签到状态', async () => {
-            const response = await this.request('GET', '/k_misign-sign.html')
+            const response = await this.request('GET', '/k_misign-sign.html', { referer: XSIJISHE_SIGN_PAGE })
             return parseXsijishePage(response.data, this.config.account)
         })
     }
@@ -207,7 +215,10 @@ export class XsijisheClient extends SiteClient {
         await beforePost()
         const path = `/plugin.php?id=k_misign:sign&operation=qiandao&formhash=${encodeURIComponent(before.formhash)}&format=empty&inajax=1&ajaxtarget=JD_sign`
         this.reserveTrace('GET', path, 'none', ['id', 'operation', 'formhash', 'format', 'inajax', 'ajaxtarget'])
-        const submitted = await this.request('GET', path, { referer: XSIJISHE_SITE + '/k_misign-sign.html' })
+        const submitted = await this.request('GET', path, {
+            referer: XSIJISHE_SIGN_PAGE,
+            headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        })
         this.finishTrace(submitted)
         const after = await this.page(false)
         if (!after.signed) throw new CheckinError('UNCONFIRMED', '司机社签到请求已发送，但回查未确认成功')

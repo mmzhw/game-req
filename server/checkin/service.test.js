@@ -416,6 +416,46 @@ test('forum can retry manually before the hour, but never carries a retry across
     assert.equal(calls.posts, 0)
 })
 
+test('driver community retries access failures every ten minutes with a daily cap', async (t) => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-driver-retry-'))
+    t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+    let now = new Date('2026-11-24T00:00:00.000Z')
+    let attempts = 0
+    const service = await new CheckinService({
+        dataDir,
+        clock: () => now,
+        site: { id: 'xsijishe', name: '司机社', url: 'https://xsijishe.net', requiresFingerprint: false, parseCookie: parseCookieHeader },
+        clientFactory: () => ({
+            cookieHeader: () => cookie,
+            close() {},
+            async execute() {
+                attempts++
+                throw new CheckinError('ACCESS_BLOCKED', '司机社要求人机验证')
+            }
+        })
+    }).init()
+    await service.saveConfig({ enabled: true, time: '08:00', account, cookie })
+
+    await service.tick()
+    assert.equal(attempts, 1)
+    assert.equal((await service.state()).runtime.nextRunAt, '2026-11-24T00:10:00.000Z')
+    for (const minute of [10, 20, 30, 40, 50]) {
+        now = new Date(`2026-11-24T00:${String(minute).padStart(2, '0')}:00.000Z`)
+        await service.tick()
+    }
+    const state = await service.state()
+    assert.equal(attempts, 6)
+    assert.equal(state.records[0].retryCount, 5)
+    assert.equal(state.records[0].checkinPosts, 0)
+    assert.equal(state.runtime.retryAvailable, true)
+    assert.equal(state.runtime.nextIsRetry, false)
+    assert.equal(state.runtime.nextRunAt, '2026-11-25T00:00:00.000Z')
+
+    now = new Date('2026-11-24T01:00:00.000Z')
+    await service.tick()
+    assert.equal(attempts, 6)
+})
+
 test('already-signed state is recorded without a POST', async (t) => {
     const { service, calls } = await fixture(t, { execute: async () => ({ status: 'already_signed', message: '今日已签到', before: after, after, checkinPosts: 0 }) })
     assert.equal((await service.run()).record.status, 'already_signed')
