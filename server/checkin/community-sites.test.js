@@ -51,6 +51,26 @@ test('driver community maps an initialization HTTP 403 to a human-verification e
     })
 })
 
+test('driver community keeps a plain HTTP fallback after the fingerprint path is blocked', async () => {
+    let primaryCalls = 0
+    let fallbackCalls = 0
+    const unsigned = '<a class="author">driver</a><p>您今天还没有签到</p><input name="formhash" value="a1b2c3d4">'
+    const primary = transport(async () => {
+        primaryCalls++
+        return { status: 403, headers: { 'cf-ray': 'test-ray' }, data: '<title>Just a moment...</title>' }
+    })
+    const fallback = transport(async () => {
+        fallbackCalls++
+        return { status: 200, headers: {}, data: unsigned }
+    })
+    const client = new XsijisheClient({ account: 'driver', cookie: xsCookie, proxy: 'http://proxy.example:7890' }, primary, fallback)
+    const result = await client.inspect()
+    assert.equal(result.signed, false)
+    assert.equal(primaryCalls, 1)
+    assert.equal(fallbackCalls, 2)
+    assert.equal(client.transport, fallback)
+})
+
 test('driver community mirrors the QD initialization and readback request headers', async () => {
     const calls = []
     const unsigned = '<a class="author">driver</a><p>您今天还没有签到</p><input name="formhash" value="a1b2c3d4">'

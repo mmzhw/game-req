@@ -179,25 +179,40 @@ export function parseXsijishePage(html, account) {
 }
 
 export class XsijisheClient extends SiteClient {
-    constructor(config, transport = null) {
+    constructor(config, transport = null, fallbackTransport = null) {
         super(config, {
             site: XSIJISHE_SITE,
             transport: transport || createBrowserHttpTransport({ origin: XSIJISHE_SITE, proxy: config.proxy, preserveUserAgent: true }),
             cookieParser: parseXsijisheCookie,
             userAgent: XSIJISHE_USER_AGENT
         })
+        this.fallbackTransport = fallbackTransport || (transport ? null : axios)
     }
     async page(initialize = false) {
         if (initialize) {
-            await this.step('初始化司机社会话', async () => {
+            const requestInitial = (stage, allowBlocked) => this.step(stage, async () => {
                 const initial = await this.request('GET', '/k_misign-sign.html', { statuses: [200, 403], referer: null })
-                if (initial.status === 403 || (typeof initial.data === 'string' && /<title>\s*Just a moment/i.test(initial.data))) {
+                const blocked = initial.status === 403 || (typeof initial.data === 'string' && /<title>\s*Just a moment/i.test(initial.data))
+                if (blocked && !allowBlocked) {
                     const error = new CheckinError('ACCESS_BLOCKED', '司机社要求人机验证，请重新获取 Cookie')
                     if (initial.status === 403) error.httpStatus = 403
                     throw error
                 }
                 return initial
             })
+            const primary = await requestInitial('初始化司机社会话', !!this.fallbackTransport)
+            if (primary.status === 403 || (typeof primary.data === 'string' && /<title>\s*Just a moment/i.test(primary.data))) {
+                const transport = this.transport
+                this.transport = this.fallbackTransport
+                try {
+                    await requestInitial('初始化司机社会话（兼容传输）', false)
+                } catch (error) {
+                    this.transport = transport
+                    throw error
+                }
+                transport?.close?.()
+                this.fallbackTransport = null
+            }
             await delay(2000)
         }
         return this.step('读取司机社签到状态', async () => {
