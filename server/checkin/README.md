@@ -23,7 +23,7 @@ python -m pip install "PyPasser[vision]==1.1.0"
 $env:FNAT_PYTHON = "python"
 ~~~
 
-Docker 镜像会安装固定版本的 Python 依赖并设置 `FNAT_PYTHON`，Cookie 模式不调用 Python。镜像同时安装 Alpine `py3-curl`，司机社仅在浏览器指纹传输被明确阻断后调用真正的 PycURL 兼容路径；PycURL 请求仍受同源限制、响应大小限制和签到前每日锁约束。
+Docker 镜像会安装固定版本的 Python 依赖并设置 `FNAT_PYTHON`，Cookie 模式不调用 Python。镜像使用与 2025 版 QD 相同的 `a76yyyy/pycurl:1.4.0` 网络基座（PycURL 7.45.2 / libcurl 8.6.0 / quictls 3.1.5）；司机社仅在浏览器指纹传输被明确阻断后调用真实 PycURL 兼容路径，请求仍受同源限制、响应大小限制和签到前每日锁约束。
 
 本地进程名为 game-req-checkin-local，由 PM2 保持运行并在异常退出时重启。关闭配置页面或 Codex 不会主动停止该进程。电脑仍需保持开机和联网。查看与停止：
 

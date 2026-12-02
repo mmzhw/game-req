@@ -1,10 +1,16 @@
-FROM node:24-alpine
+FROM node:24-alpine AS node-runtime
+FROM a76yyyy/pycurl:1.4.0
+COPY --from=node-runtime /usr/local/ /usr/local/
 ARG NPM_CONFIG_REGISTRY=https://registry.npmjs.org
 WORKDIR /opt/server/image/runtime
 
 COPY package.json pnpm-lock.yaml ./
-RUN apk add --no-cache python3 py3-pip py3-curl \
-    && python3 -m venv /opt/fnat-python \
+RUN node --version \
+    && python3 -c "import pycurl; print(pycurl.version)" \
+    && python3 -m venv --without-pip /opt/fnat-python \
+    && wget -q https://bootstrap.pypa.io/get-pip.py -O /tmp/get-pip.py \
+    && /opt/fnat-python/bin/python /tmp/get-pip.py \
+    && rm -f /tmp/get-pip.py \
     && /opt/fnat-python/bin/pip install --no-cache-dir "PyPasser[vision]==1.1.0"
 RUN --mount=type=cache,target=/root/.npm npm install --global --no-audit --no-fund pnpm@10.28.0 pm2@6.0.13
 RUN pnpm install --prod --frozen-lockfile --ignore-scripts
