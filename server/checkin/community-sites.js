@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer'
 import { HttpsProxyAgent } from 'https-proxy-agent'
 import { CheckinError } from './laowang.js'
 import { createBrowserHttpTransport } from './browser-http.js'
+import { createPycurlHttpTransport } from './pycurl-http.js'
 
 export const XSIJISHE_SITE = 'https://xsijishe.net'
 export const WNFLB_SITE = 'https://www.wnflb2023.com'
@@ -216,7 +217,7 @@ export class XsijisheClient extends SiteClient {
             cookieParser: parseXsijisheCookie,
             userAgent: XSIJISHE_USER_AGENT
         })
-        this.fallbackTransport = fallbackTransport || (transport ? null : axios)
+        this.fallbackTransport = fallbackTransport || (transport ? null : createPycurlHttpTransport({ origin: XSIJISHE_SITE, proxy: config.proxy }))
     }
     async page(initialize = false) {
         if (initialize) {
