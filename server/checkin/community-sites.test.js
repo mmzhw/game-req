@@ -41,12 +41,37 @@ test('driver community page parser fails closed and checks the configured accoun
     assert.throws(() => parseXsijishePage('<title>Just a moment...</title>', 'driver'), { code: 'ACCESS_BLOCKED' })
 })
 
-test('driver community maps an initialization HTTP 403 to a human-verification error', async () => {
-    const client = new XsijisheClient({ account: 'driver', cookie: xsCookie }, transport(async () => ({ status: 403, headers: { 'cf-ray': 'test-ray' }, data: '' })))
+test('driver community maps a proven Cloudflare challenge to an access-blocked error', async () => {
+    const client = new XsijisheClient({ account: 'driver', cookie: xsCookie }, transport(async () => ({
+        status: 403,
+        headers: { server: 'cloudflare', 'content-type': 'text/html; charset=UTF-8' },
+        data: '<html><title>Just a moment...</title><body>Performing security verification</body></html>'
+    })))
     await assert.rejects(() => client.inspect(), (error) => {
         assert.equal(error.code, 'ACCESS_BLOCKED')
         assert.equal(error.inspectionDiagnostic.stage, '初始化司机社会话')
         assert.equal(error.inspectionDiagnostic.upstreamStatus, 403)
+        assert.equal(error.inspectionDiagnostic.cloudflareChallenge, true)
+        assert.equal(error.inspectionDiagnostic.responseTitle, 'Just a moment...')
+        assert.equal(error.inspectionDiagnostic.upstreamServer, 'cloudflare')
+        return true
+    })
+})
+
+test('driver community does not call an unknown HTTP 403 a Cloudflare challenge', async () => {
+    const fallback = transport(async () => ({
+        status: 403,
+        headers: { server: 'proxy-gateway', 'content-type': 'text/html' },
+        data: '<html><title>Access denied</title><body>Policy rejected this request.</body></html>'
+    }))
+    const client = new XsijisheClient({ account: 'driver', cookie: xsCookie }, transport(async () => ({ status: 403, headers: {}, data: '' })), fallback)
+    await assert.rejects(() => client.inspect(), (error) => {
+        assert.equal(error.code, 'HTTP_ERROR')
+        assert.match(error.message, /Access denied/)
+        assert.equal(error.inspectionDiagnostic.stage, '初始化司机社会话（兼容传输）')
+        assert.equal(error.inspectionDiagnostic.cloudflareChallenge, false)
+        assert.equal(error.inspectionDiagnostic.responseText, 'Access denied Policy rejected this request.')
+        assert.equal(error.inspectionDiagnostic.upstreamServer, 'proxy-gateway')
         return true
     })
 })

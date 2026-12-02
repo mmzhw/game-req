@@ -68,6 +68,35 @@ function responseBody(data) {
     return { bytes: Buffer.byteLength(typeof data === 'string' ? data : JSON.stringify(data ?? '')), kind: text ? 'text' : 'omitted', ...(text ? { text } : {}) }
 }
 
+function driverAccessError(response) {
+    const html = typeof response?.data === 'string' ? response.data : ''
+    const title = html.match(/<title[^>]*>\s*([^<]{0,120})/i)?.[1]?.trim() || ''
+    const text = html
+        .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 160)
+    const cloudflareChallenge = /Just a moment/i.test(title) || /Attention Required!.*Cloudflare/i.test(title)
+    const error = new CheckinError(
+        cloudflareChallenge ? 'ACCESS_BLOCKED' : 'HTTP_ERROR',
+        cloudflareChallenge
+            ? '司机社返回 Cloudflare 验证页面'
+            : `司机社初始化请求被拒绝（HTTP 403${title ? `，页面标题：${title}` : ''}）`
+    )
+    error.httpStatus = Number(response?.status) || 0
+    error.inspectionDetails = {
+        cloudflareChallenge,
+        responseTitle: title || null,
+        responseText: text || null,
+        responseBytes: Buffer.byteLength(html),
+        upstreamServer: String(response?.headers?.server || '').slice(0, 80) || null,
+        contentType: String(response?.headers?.['content-type'] || '').slice(0, 120) || null
+    }
+    return error
+}
+
 class SiteClient {
     constructor(config, { site, transport = axios, cookieParser = null, userAgent = USER_AGENT } = {}) {
         this.config = config
@@ -103,7 +132,8 @@ class SiteClient {
                     stage: name,
                     durationMs: diagnostic.durationMs,
                     connection: this.connectionLabel(),
-                    ...(diagnostic.httpStatus ? { upstreamStatus: diagnostic.httpStatus } : {})
+                    ...(diagnostic.httpStatus ? { upstreamStatus: diagnostic.httpStatus } : {}),
+                    ...(error.inspectionDetails || {})
                 }
             }
             throw error
@@ -193,11 +223,7 @@ export class XsijisheClient extends SiteClient {
             const requestInitial = (stage, allowBlocked) => this.step(stage, async () => {
                 const initial = await this.request('GET', '/k_misign-sign.html', { statuses: [200, 403], referer: null })
                 const blocked = initial.status === 403 || (typeof initial.data === 'string' && /<title>\s*Just a moment/i.test(initial.data))
-                if (blocked && !allowBlocked) {
-                    const error = new CheckinError('ACCESS_BLOCKED', '司机社要求人机验证，请重新获取 Cookie')
-                    if (initial.status === 403) error.httpStatus = 403
-                    throw error
-                }
+                if (blocked && !allowBlocked) throw driverAccessError(initial)
                 return initial
             })
             const primary = await requestInitial('初始化司机社会话', !!this.fallbackTransport)
