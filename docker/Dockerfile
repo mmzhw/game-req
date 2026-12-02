@@ -5,7 +5,7 @@ WORKDIR /opt/server/image/runtime
 COPY package.json pnpm-lock.yaml ./
 RUN apk add --no-cache python3 py3-pip py3-curl \
     && python3 -m venv /opt/fnat-python \
-    && /opt/fnat-python/bin/pip install --no-cache-dir "PyPasser[vision,speech]==1.1.0"
+    && /opt/fnat-python/bin/pip install --no-cache-dir "PyPasser[vision]==1.1.0"
 RUN --mount=type=cache,target=/root/.npm npm install --global --no-audit --no-fund pnpm@10.28.0 pm2@6.0.13
 RUN pnpm install --prod --frozen-lockfile --ignore-scripts
 COPY server/server.js server/items.js server/games.js ./
