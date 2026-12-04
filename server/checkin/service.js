@@ -234,11 +234,11 @@ export class CheckinService {
         if (this.site.id === 'xsijishe') {
             if (!['ACCESS_BLOCKED', 'NETWORK'].includes(record.code)) return { lock, due: null }
             const retryCount = Number.isSafeInteger(record.retryCount) ? record.retryCount : 0
-            if (retryCount >= 5) return { lock, due: null }
-            const finished = Date.parse(record.finishedAt)
-            if (!Number.isFinite(finished)) return { lock, due: null }
-            const interval = 10 * 60 * 1000
-            const nextWindow = new Date((Math.floor(finished / interval) + 1) * interval)
+            const retryMinutes = [10, 30, 60, 120, 180]
+            if (retryCount >= retryMinutes.length) return { lock, due: null }
+            const firstAttempt = Date.parse(record.firstAttemptAt || record.startedAt)
+            if (!Number.isFinite(firstAttempt)) return { lock, due: null }
+            const nextWindow = new Date(firstAttempt + retryMinutes[retryCount] * 60 * 1000)
             return { lock, due: shanghaiDate(nextWindow) === date ? nextWindow : null }
         }
         if (this.site.id !== 'laowang') return { lock, due: null }
@@ -336,7 +336,10 @@ export class CheckinService {
             record = { date, account: config.account, source, network: config.proxy ? 'proxy' : 'direct', status: 'running', phase: 'reserved', startedAt: this.clock().toISOString(), checkinPosts: 0, message: `正在检查登录态和${action}状态` }
             if (!draw) {
                 record.attemptId = randomUUID()
-                if (this.site.id === 'xsijishe') record.retryCount = mayRetrySign ? (Number.isSafeInteger(previous?.retryCount) ? previous.retryCount : 0) + 1 : 0
+                if (this.site.id === 'xsijishe') {
+                    record.retryCount = mayRetrySign ? (Number.isSafeInteger(previous?.retryCount) ? previous.retryCount : 0) + 1 : 0
+                    record.firstAttemptAt = mayRetrySign ? (previous?.firstAttemptAt || previous?.startedAt || record.startedAt) : record.startedAt
+                }
             }
             try {
                 await lock.writeFile(JSON.stringify({ date, account: config.account, startedAt: record.startedAt }))

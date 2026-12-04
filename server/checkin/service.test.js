@@ -416,7 +416,7 @@ test('forum can retry manually before the hour, but never carries a retry across
     assert.equal(calls.posts, 0)
 })
 
-test('driver community retries access failures every ten minutes with a daily cap', async (t) => {
+test('driver community spreads access retries across three hours with a daily cap', async (t) => {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-driver-retry-'))
     t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
     let now = new Date('2026-11-24T00:00:00.000Z')
@@ -439,19 +439,26 @@ test('driver community retries access failures every ten minutes with a daily ca
     await service.tick()
     assert.equal(attempts, 1)
     assert.equal((await service.state()).runtime.nextRunAt, '2026-11-24T00:10:00.000Z')
-    for (const minute of [10, 20, 30, 40, 50]) {
-        now = new Date(`2026-11-24T00:${String(minute).padStart(2, '0')}:00.000Z`)
+    const retryMinutes = [10, 30, 60, 120, 180]
+    for (let index = 0; index < retryMinutes.length; index++) {
+        const minute = retryMinutes[index]
+        now = new Date(Date.parse('2026-11-24T00:00:00.000Z') + minute * 60 * 1000 - 1)
         await service.tick()
+        assert.equal(attempts, index + 1)
+        now = new Date(Date.parse('2026-11-24T00:00:00.000Z') + minute * 60 * 1000)
+        await service.tick()
+        assert.equal(attempts, index + 2)
     }
     const state = await service.state()
     assert.equal(attempts, 6)
     assert.equal(state.records[0].retryCount, 5)
+    assert.equal(state.records[0].firstAttemptAt, '2026-11-24T00:00:00.000Z')
     assert.equal(state.records[0].checkinPosts, 0)
     assert.equal(state.runtime.retryAvailable, true)
     assert.equal(state.runtime.nextIsRetry, false)
     assert.equal(state.runtime.nextRunAt, '2026-11-25T00:00:00.000Z')
 
-    now = new Date('2026-11-24T01:00:00.000Z')
+    now = new Date('2026-11-24T04:00:00.000Z')
     await service.tick()
     assert.equal(attempts, 6)
 })
