@@ -74,7 +74,7 @@
                         <template #label>
                             <div class="cookie-label">
                                 <span>Cookie <el-tag v-if="state?.config.hasCookie" size="small" type="success">已保存</el-tag></span>
-                                <button type="button" class="cookie-button" :data-toggle="helperReady ? 'get-cookie' : undefined" :data-site="signPage" data-name="cookie" @click="requestCookie">从浏览器获取</button>
+                                <button type="button" class="cookie-button" @click="requestCookie">从浏览器获取</button>
                             </div>
                         </template>
                         <el-input v-model="form.cookie" type="password" show-password autocomplete="off" :placeholder="state?.config.hasCookie ? '已保存登录信息，留空会保留；更新时重新获取或粘贴' : '从浏览器获取，或粘贴完整 Cookie'" />
@@ -199,10 +199,9 @@
                 <li>
                     在“需要加载插件的域名或 IP 地址”中另起一行，加入当前页面地址：<code>{{ localOrigin }}</code>
                 </li>
-                <li>保留原有地址，点击 Save，然后刷新本页面。</li>
-                <li>在同一浏览器登录{{ siteName }}，再点击“从浏览器获取”，确认后保存配置。</li>
+                <li>保留原有地址，点击 Save，再打开获取窗口。</li>
+                <li>在同一浏览器登录{{ siteName }}后，点击“从浏览器获取”，在新窗口点击“获取 Cookie”并确认，最后回到这里保存配置。</li>
             </ol>
-            <el-alert :title="helperReady ? '已检测到 Cookie 插件，可以获取' : '当前页面尚未检测到 Cookie 插件'" :type="helperReady ? 'success' : 'info'" :closable="false" show-icon />
             <template #footer><el-button type="primary" @click="helperDialog = false">知道了</el-button></template>
         </ScrollDialog>
     </main>
@@ -257,8 +256,7 @@ const loading = ref(true),
     running = ref(false),
     drawing = ref(false)
 const error = ref(''),
-    helperDialog = ref(false),
-    helperReady = ref(false)
+    helperDialog = ref(false)
 const inspection = ref<{ account: string; signed: boolean; counters: Counters | null } | null>(null)
 const requestDialog = ref(false)
 const inspectionDialog = ref(false)
@@ -294,7 +292,7 @@ const diagnosticSections = computed(() => {
     return sections
 })
 let timer: ReturnType<typeof setInterval> | undefined
-let awaitingCookieUntil = 0
+let cookiePopup: Window | null = null
 async function api(route: string, body?: unknown, method = 'POST') {
     const suffix = provider.value === 'laowang' ? '' : '/' + provider.value
     const response = await adminFetch('/api/checkin' + suffix + route, { method: body === undefined && route === '' ? 'GET' : method, headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined, body: body === undefined ? undefined : JSON.stringify(body) })
@@ -381,7 +379,6 @@ async function refresh(initial = false, quiet = false) {
             const { enabled, time, scheduleMode = 'fixed', randomStart = '08:00', randomEnd = '10:00', account, authMode = 'cookie', allowInsecureLogin = false, proxy } = state.value.config
             Object.assign(form, { enabled, time, scheduleMode, randomStart, randomEnd, account, authMode, allowInsecureLogin, proxy, lotteryEnabled: state.value.lottery?.enabled ?? false })
         }
-        helperReady.value = document.body.getAttribute('get-cookie') === 'true'
         error.value = ''
     } catch (reason) {
         error.value = (reason as Error).message
@@ -451,21 +448,27 @@ async function run(draw = false) {
     }
 }
 function requestCookie() {
-    helperReady.value = document.body.getAttribute('get-cookie') === 'true'
-    if (!helperReady.value) {
-        helperDialog.value = true
+    if (cookiePopup && !cookiePopup.closed) {
+        cookiePopup.focus()
         return
     }
-    awaitingCookieUntil = Date.now() + 120000
+    // A new top-level document does not inherit the SPA's extension click listeners.
+    const url = new URL('./checkin-cookie.html', window.location.href)
+    cookiePopup = window.open(url, '_blank', 'popup,width=540,height=280')
+    if (!cookiePopup) ElMessage.warning('获取窗口被浏览器拦截，请允许本站打开弹窗，或手动粘贴 Cookie')
+}
+function closeCookiePopup() {
+    cookiePopup?.close()
+    cookiePopup = null
 }
 function receiveCookie(event: MessageEvent) {
-    if (event.source !== window || event.origin !== window.location.origin) return
-    if (event.data?.info === 'get-cookieModReady') {
-        helperReady.value = true
+    if (!cookiePopup || event.source !== cookiePopup || event.origin !== localOrigin || usesPassword.value) return
+    if (event.data?.info === 'checkin-cookie-ready') {
+        cookiePopup.postMessage({ info: 'checkin-cookie-site', site: signPage.value }, localOrigin)
         return
     }
-    if (event.data?.info !== 'cookieRaw' || Date.now() > awaitingCookieUntil) return
-    awaitingCookieUntil = 0
+    if (event.data?.info !== 'checkin-cookie-result') return
+    closeCookiePopup()
     const data = event.data.data
     const config = providerConfig.value
     if (!data || typeof data !== 'object' || !config.cookieCheck?.(data as Record<string, unknown>)) {
@@ -480,7 +483,11 @@ function receiveCookie(event: MessageEvent) {
     form.cookie = pairs.map(([key, value]) => key + '=' + value).join('; ')
     ElMessage.success(`已获取${siteName.value} Cookie，请点击保存配置`)
 }
+watch(usesPassword, (password) => {
+    if (password) closeCookiePopup()
+})
 watch(provider, async () => {
+    closeCookiePopup()
     state.value = null
     inspection.value = null
     error.value = ''
@@ -495,6 +502,7 @@ onMounted(async () => {
 })
 onUnmounted(() => {
     clearInterval(timer)
+    closeCookiePopup()
     window.removeEventListener('message', receiveCookie)
 })
 </script>

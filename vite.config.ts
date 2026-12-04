@@ -26,7 +26,13 @@ export default defineConfig(() => {
         base: './',
         build: {
             outDir: './server/dist',
-            rollupOptions: { output: { onlyExplicitManualChunks: true } }
+            rollupOptions: {
+                input: {
+                    main: fileURLToPath(new URL('./index.html', import.meta.url)),
+                    checkinCookie: fileURLToPath(new URL('./checkin-cookie.html', import.meta.url))
+                },
+                output: { onlyExplicitManualChunks: true }
+            }
         },
         // vite 配置
         define: {
