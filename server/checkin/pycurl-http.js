@@ -73,6 +73,10 @@ export class PycurlHttpTransport {
         this.closed = false
     }
 
+    connectionLabel() {
+        return this.proxy ? 'PycURL 代理' : 'PycURL 直连'
+    }
+
     async request(options) {
         if (this.closed) {
             const error = new Error('pycurl transport is closed')

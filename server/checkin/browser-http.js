@@ -28,25 +28,18 @@ export class BrowserHttpTransport {
         this.preserveUserAgent = preserveUserAgent
         this.sessionFactory = sessionFactory
         this.sessionPromise = null
-        this.directFallback = false
         this.closed = false
     }
     connectionLabel() {
-        if (this.directFallback) return '浏览器直连（代理不可用）'
         return this.proxy ? '浏览器代理' : '浏览器直连'
-    }
-    async resetSession() {
-        const current = this.sessionPromise
-        this.sessionPromise = null
-        if (current) await current.then((session) => session.close()).catch(() => {})
     }
     async session() {
         if (this.closed) throw Object.assign(new Error('browser transport is closed'), { code: 'TRANSPORT_CLOSED' })
         if (!this.sessionPromise) {
             this.sessionPromise = this.sessionFactory({
-                browser: 'chrome_144',
+                browser: 'chrome_149',
                 os: 'windows',
-                ...(this.proxy && !this.directFallback ? { proxy: this.proxy } : {}),
+                ...(this.proxy ? { proxy: this.proxy } : {}),
                 timeout: 30000
             })
         }
@@ -79,12 +72,10 @@ export class BrowserHttpTransport {
             })
         } catch (error) {
             const message = String(error?.message || error)
-            if (this.proxy && !this.directFallback && /ProxyConnect|tunnel error|proxy connect|unexpected end of file/i.test(message)) {
-                this.directFallback = true
-                await this.resetSession()
-                return this.request(options)
-            }
             if (error?.name === 'AbortError') error.code = error.code || 'ERR_CANCELED'
+            else if (this.proxy && /ProxyConnect|tunnel error|proxy connect/i.test(message)) {
+                throw Object.assign(new Error('configured proxy tunnel failed', { cause: error }), { code: 'PROXY_CONNECT' })
+            }
             throw error
         }
         const body = Buffer.from(await response.arrayBuffer())

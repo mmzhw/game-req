@@ -58,6 +58,20 @@ test('driver community maps a proven Cloudflare challenge to an access-blocked e
     })
 })
 
+test('driver community rejects a Cloudflare challenge returned with HTTP 200', async () => {
+    const client = new XsijisheClient({ account: 'driver', cookie: xsCookie }, transport(async () => ({
+        status: 200,
+        headers: { server: 'cloudflare' },
+        data: '<html><title>Just a moment...</title></html>'
+    })))
+    await assert.rejects(() => client.inspect(), (error) => {
+        assert.equal(error.code, 'ACCESS_BLOCKED')
+        assert.equal(error.inspectionDiagnostic.stage, '初始化司机社会话')
+        assert.equal(error.inspectionDiagnostic.upstreamStatus, 200)
+        return true
+    })
+})
+
 test('driver community does not call an unknown HTTP 403 a Cloudflare challenge', async () => {
     const fallback = transport(async () => ({
         status: 403,
@@ -76,13 +90,78 @@ test('driver community does not call an unknown HTTP 403 a Cloudflare challenge'
     })
 })
 
-test('driver community keeps a plain HTTP fallback after the fingerprint path is blocked', async () => {
+test('driver community stops at an explicit Cloudflare challenge', async () => {
+    let fallbackCalls = 0
+    const client = new XsijisheClient({ account: 'driver', cookie: xsCookie }, transport(async () => ({
+        status: 403,
+        headers: { 'cf-mitigated': 'challenge', 'cf-ray': '0123456789abcdef-HKG' },
+        data: '<title>Security check</title><script>window.location.href="/k_misign-sign.html"</script>'
+    })), transport(async () => { fallbackCalls++ }))
+    await assert.rejects(() => client.inspect(), (error) => {
+        assert.equal(error.code, 'ACCESS_BLOCKED')
+        assert.equal(error.inspectionDiagnostic.upstreamStatus, 403)
+        assert.equal(error.inspectionDiagnostic.cloudflareChallenge, true)
+        assert.equal(error.inspectionDiagnostic.cfRay, '0123456789abcdef-HKG')
+        assert.equal(error.inspectionDiagnostic.stage, '初始化司机社会话')
+        return true
+    })
+    assert.equal(fallbackCalls, 0)
+})
+
+test('driver community refreshes a same-path protection bootstrap in the same session', async () => {
+    let primaryCalls = 0
+    let fallbackCalls = 0
+    const unsigned = '<a class="author">driver</a><p>您今天还没有签到</p><input name="formhash" value="a1b2c3d4">'
+    const primary = transport(async (options) => {
+        primaryCalls++
+        if (primaryCalls === 1) {
+            assert.doesNotMatch(options.headers.Cookie, /protection_gate=/)
+            return {
+                status: 403,
+                headers: { 'set-cookie': ['protection_gate=session'], 'content-type': 'text/html;charset=utf8' },
+                data: '<html><meta charset="utf-8"><script>window.location.href = "/k_misign-sign.html";</script></html>'
+            }
+        }
+        assert.match(options.headers.Cookie, /protection_gate=session/)
+        return { status: 200, headers: {}, data: unsigned }
+    })
+    const fallback = transport(async () => {
+        fallbackCalls++
+        return { status: 500, headers: {}, data: '' }
+    })
+    const client = new XsijisheClient({ account: 'driver', cookie: xsCookie }, primary, fallback)
+    const result = await client.inspect()
+    assert.equal(result.signed, false)
+    assert.equal(primaryCalls, 3)
+    assert.equal(fallbackCalls, 0)
+    assert.deepEqual(client.diagnostics.map(({ name, httpStatus }) => ({ name, httpStatus })), [
+        { name: '初始化司机社会话', httpStatus: 403 },
+        { name: '刷新司机社防护状态', httpStatus: 200 },
+        { name: '读取司机社签到状态', httpStatus: undefined }
+    ])
+})
+
+test('driver community reports a missing compatibility runtime and retains the initial HTTP status', async () => {
+    const primary = transport(async () => ({ status: 403, headers: {}, data: '' }))
+    const fallback = transport(async () => { throw Object.assign(new Error('runtime detail must not be exposed'), { code: 'PYCURL_UNAVAILABLE' }) })
+    const client = new XsijisheClient({ account: 'driver', cookie: xsCookie }, primary, fallback)
+    await assert.rejects(() => client.inspect(), (error) => {
+        assert.equal(error.code, 'NETWORK')
+        assert.match(error.message, /未安装 PycURL/)
+        assert.equal(error.inspectionDiagnostic.stage, '初始化司机社会话（兼容传输）')
+        assert.equal(error.inspectionDiagnostic.transportCode, 'PYCURL_UNAVAILABLE')
+        assert.equal(error.inspectionDiagnostic.initialUpstreamStatus, 403)
+        return true
+    })
+})
+
+test('driver community keeps the compatibility path for an unclassified HTTP 403', async () => {
     let primaryCalls = 0
     let fallbackCalls = 0
     const unsigned = '<a class="author">driver</a><p>您今天还没有签到</p><input name="formhash" value="a1b2c3d4">'
     const primary = transport(async () => {
         primaryCalls++
-        return { status: 403, headers: { 'cf-ray': 'test-ray' }, data: '<title>Just a moment...</title>' }
+        return { status: 403, headers: {}, data: '<script>window.location.href="/different-path.html"</script>' }
     })
     const fallback = transport(async () => {
         fallbackCalls++
@@ -106,7 +185,8 @@ test('driver community mirrors the QD initialization and readback request header
     const result = await client.inspect()
     assert.equal(result.signed, false)
     assert.equal(calls.length, 2)
-    assert.match(calls[0].headers['User-Agent'], /HeadlessChrome\/144/)
+    assert.match(calls[0].headers['User-Agent'], /Chrome\/149/)
+    assert.doesNotMatch(calls[0].headers['User-Agent'], /HeadlessChrome/)
     assert.equal('Referer' in calls[0].headers, false)
     assert.equal(calls[1].headers.Referer, 'https://xsijishe.net/k_misign-sign.html')
 })

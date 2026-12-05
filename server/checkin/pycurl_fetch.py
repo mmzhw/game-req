@@ -71,8 +71,9 @@ def main():
         curl.setopt(pycurl.WRITEFUNCTION, write)
         curl.setopt(pycurl.HEADERFUNCTION, header)
         proxy = str(payload.get("proxy", ""))
+        curl.setopt(pycurl.PROXY, proxy)
         if proxy:
-            curl.setopt(pycurl.PROXY, proxy)
+            curl.setopt(pycurl.NOPROXY, "")
         request_body = payload.get("body")
         if request_body is not None:
             curl.setopt(pycurl.POSTFIELDS, str(request_body).encode("utf-8"))

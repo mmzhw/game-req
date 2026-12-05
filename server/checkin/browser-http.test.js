@@ -37,7 +37,7 @@ test('browser transport keeps a Chrome session, proxy and cookie jar without exp
         headers: { 'User-Agent': 'must-not-override-profile', Cookie: 'auth=secret', Referer: 'https://forum.example/' },
         timeout: 1234
     })
-    assert.deepEqual(sessionOptions, { browser: 'chrome_144', os: 'windows', proxy: 'http://proxy.example:7890', timeout: 30000 })
+    assert.deepEqual(sessionOptions, { browser: 'chrome_149', os: 'windows', proxy: 'http://proxy.example:7890', timeout: 30000 })
     assert.equal(cookies.auth, 'secret')
     assert.equal(calls[0].url, 'https://forum.example/sign?page=1')
     assert.equal(calls[0].init.headers.has('user-agent'), false)
@@ -75,7 +75,7 @@ test('browser transport preserves an explicit template user agent only when requ
     transport.close()
 })
 
-test('browser transport falls back to one direct session when the configured proxy tunnel cannot be established', async () => {
+test('browser transport does not switch to a direct connection when the proxy tunnel fails', async () => {
     const options = []
     let firstClosed = false
     const transport = new BrowserHttpTransport({
@@ -99,12 +99,11 @@ test('browser transport falls back to one direct session when the configured pro
             }
         }
     })
-    const response = await transport.request({ url: 'https://forum.example/sign' })
-    assert.equal(response.status, 200)
-    assert.equal(firstClosed, true)
+    await assert.rejects(() => transport.request({ url: 'https://forum.example/sign' }), { code: 'PROXY_CONNECT' })
+    assert.equal(firstClosed, false)
+    assert.equal(options.length, 1)
     assert.equal(options[0].proxy, 'http://proxy.example:7890')
-    assert.equal('proxy' in options[1], false)
-    assert.equal(transport.connectionLabel(), '浏览器直连（代理不可用）')
+    assert.equal(transport.connectionLabel(), '浏览器代理')
     transport.close()
 })
 

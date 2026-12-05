@@ -23,7 +23,7 @@ python -m pip install "PyPasser[vision]==1.1.0"
 $env:FNAT_PYTHON = "python"
 ~~~
 
-Docker 镜像会安装固定版本的 Python 依赖并设置 `FNAT_PYTHON`，Cookie 模式不调用 Python。镜像使用与 2025 版 QD 相同的 `a76yyyy/pycurl:1.4.0` 网络基座（PycURL 7.45.2 / libcurl 8.6.0 / quictls 3.1.5）；司机社仅在浏览器指纹传输被明确阻断后调用真实 PycURL 兼容路径，请求仍受同源限制、响应大小限制和签到前每日锁约束。
+Docker 镜像会安装固定版本的 Python 依赖并设置 `FNAT_PYTHON`，FNAT 的 Cookie 模式不调用 Python。镜像使用 `a76yyyy/pycurl:1.4.0` 网络基座。司机社使用与请求指纹匹配的普通 Chrome 标识；首次收到设置防护 Cookie 并跳回签到页的 403 时，会在同一会话刷新一次。明确的 Cloudflare 验证页会停止当前尝试，其他 HTTP 403 才进入 PycURL 兼容传输。本地需要使用该传输时，可用 `CHECKIN_PYCURL_PYTHON` 指定已安装 PycURL 的 Python。已配置代理时，连接失败不会改走直连。
 
 本地进程名为 game-req-checkin-local，由 PM2 保持运行并在异常退出时重启。关闭配置页面或 Codex 不会主动停止该进程。电脑仍需保持开机和联网。查看与停止：
 

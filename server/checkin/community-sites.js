@@ -11,7 +11,7 @@ export const VRMOO_SITE = 'https://www.vrmoo.net'
 export const VRWANBA_SITE = 'https://www.vrwanba.com'
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36'
-const XSIJISHE_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/144.0.0.0 Safari/537.36'
+const XSIJISHE_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36'
 const XSIJISHE_SIGN_PAGE = XSIJISHE_SITE + '/k_misign-sign.html'
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const COOKIE_VALUE = /^[\x20-\x3A\x3C-\x7E]*$/
@@ -69,6 +69,26 @@ function responseBody(data) {
     return { bytes: Buffer.byteLength(typeof data === 'string' ? data : JSON.stringify(data ?? '')), kind: text ? 'text' : 'omitted', ...(text ? { text } : {}) }
 }
 
+const TRANSPORT_FAILURES = new Map([
+    ['PROXY_CONNECT', '无法通过已配置的代理建立连接'],
+    ['PYCURL_RUNTIME', '兼容传输所需的 Python 无法启动'],
+    ['PYCURL_UNAVAILABLE', '当前 Python 未安装 PycURL，无法使用兼容传输'],
+    ['PYCURL_FAILED', 'PycURL 请求执行失败'],
+    ['PYCURL_INVALID', 'PycURL 返回了无效结果']
+])
+
+function isDriverChallenge(response) {
+    return /^challenge$/i.test(response?.headers?.['cf-mitigated'] || '') ||
+        (typeof response?.data === 'string' && /<title[^>]*>\s*(?:Just a moment|Attention Required![^<]*Cloudflare)/i.test(response.data))
+}
+
+function isDriverBootstrap(response) {
+    return response?.status === 403 &&
+        !isDriverChallenge(response) &&
+        typeof response.data === 'string' &&
+        /window\.location\.href\s*=\s*["']\/k_misign-sign\.html["']\s*;?/i.test(response.data)
+}
+
 function driverAccessError(response) {
     const html = typeof response?.data === 'string' ? response.data : ''
     const title = html.match(/<title[^>]*>\s*([^<]{0,120})/i)?.[1]?.trim() || ''
@@ -79,7 +99,8 @@ function driverAccessError(response) {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, 160)
-    const cloudflareChallenge = /Just a moment/i.test(title) || /Attention Required!.*Cloudflare/i.test(title)
+    const cloudflareChallenge = isDriverChallenge(response)
+    const cfRay = response?.headers?.['cf-ray']
     const error = new CheckinError(
         cloudflareChallenge ? 'ACCESS_BLOCKED' : 'HTTP_ERROR',
         cloudflareChallenge
@@ -89,6 +110,7 @@ function driverAccessError(response) {
     error.httpStatus = Number(response?.status) || 0
     error.inspectionDetails = {
         cloudflareChallenge,
+        ...(typeof cfRay === 'string' && /^[0-9a-f]{16,32}(?:-[A-Z0-9]{3,8})?$/i.test(cfRay) ? { cfRay } : {}),
         responseTitle: title || null,
         responseText: text || null,
         responseBytes: Buffer.byteLength(html),
@@ -150,7 +172,8 @@ class SiteClient {
             if (COOKIE_NAME.test(name) && COOKIE_VALUE.test(value)) this.cookies.set(name, value)
         }
     }
-    async request(method, path, { body, headers = {}, params, statuses = [200], referer = this.site + '/' } = {}) {
+    checkResponse() {}
+    async request(method, path, { body, headers = {}, params, statuses = [200], referer = this.site + '/', validateResponse = true } = {}) {
         const url = new URL(path, this.site)
         if (url.origin !== this.site) throw new CheckinError('REQUEST_INVALID', '签到请求目标不受支持')
         let response
@@ -171,9 +194,14 @@ class SiteClient {
                 validateStatus: () => true
             })
         } catch (error) {
-            throw new CheckinError('NETWORK', error.code === 'ECONNABORTED' ? '站点请求超时' : '无法连接签到站点')
+            const code = error?.code
+            const transportMessage = TRANSPORT_FAILURES.get(code)
+            const failure = new CheckinError('NETWORK', transportMessage || (code === 'ECONNABORTED' ? '站点请求超时' : '无法连接签到站点'))
+            if (transportMessage) failure.inspectionDetails = { transportCode: code }
+            throw failure
         }
         this.updateCookies(response)
+        if (validateResponse) this.checkResponse(response)
         if (response.status >= 300 && response.status < 400) throw new CheckinError('SESSION_EXPIRED', '登录态已失效，请重新获取登录信息')
         if (!statuses.includes(response.status)) {
             const error = new CheckinError('HTTP_ERROR', `站点返回 HTTP ${response.status}`)
@@ -213,28 +241,37 @@ export class XsijisheClient extends SiteClient {
     constructor(config, transport = null, fallbackTransport = null) {
         super(config, {
             site: XSIJISHE_SITE,
-            transport: transport || createBrowserHttpTransport({ origin: XSIJISHE_SITE, proxy: config.proxy, preserveUserAgent: true }),
+            transport: transport || createBrowserHttpTransport({ origin: XSIJISHE_SITE, proxy: config.proxy }),
             cookieParser: parseXsijisheCookie,
             userAgent: XSIJISHE_USER_AGENT
         })
         this.fallbackTransport = fallbackTransport || (transport ? null : createPycurlHttpTransport({ origin: XSIJISHE_SITE, proxy: config.proxy }))
     }
+    checkResponse(response) {
+        if (isDriverChallenge(response)) throw driverAccessError(response)
+    }
     async page(initialize = false) {
         if (initialize) {
-            const requestInitial = (stage, allowBlocked) => this.step(stage, async () => {
-                const initial = await this.request('GET', '/k_misign-sign.html', { statuses: [200, 403], referer: null })
-                const blocked = initial.status === 403 || (typeof initial.data === 'string' && /<title>\s*Just a moment/i.test(initial.data))
-                if (blocked && !allowBlocked) throw driverAccessError(initial)
+            const requestInitial = (stage, { allowBootstrap = false, allowFallback = false } = {}) => this.step(stage, async () => {
+                const initial = await this.request('GET', '/k_misign-sign.html', { statuses: [200, 403], referer: null, validateResponse: false })
+                if (isDriverChallenge(initial)) throw driverAccessError(initial)
+                if (initial.status === 403 && !(allowBootstrap && isDriverBootstrap(initial)) && !allowFallback) {
+                    throw driverAccessError(initial)
+                }
                 return initial
             })
-            const primary = await requestInitial('初始化司机社会话', !!this.fallbackTransport)
-            if (primary.status === 403 || (typeof primary.data === 'string' && /<title>\s*Just a moment/i.test(primary.data))) {
+            let primary = await requestInitial('初始化司机社会话', { allowBootstrap: true, allowFallback: !!this.fallbackTransport })
+            if (isDriverBootstrap(primary)) {
+                primary = await requestInitial('刷新司机社防护状态', { allowFallback: !!this.fallbackTransport })
+            }
+            if (primary.status === 403) {
                 const transport = this.transport
                 this.transport = this.fallbackTransport
                 try {
-                    await requestInitial('初始化司机社会话（兼容传输）', false)
+                    await requestInitial('初始化司机社会话（兼容传输）')
                 } catch (error) {
                     this.transport = transport
+                    if (error.code === 'NETWORK' && error.inspectionDiagnostic) error.inspectionDiagnostic.initialUpstreamStatus = primary.status
                     throw error
                 }
                 transport?.close?.()

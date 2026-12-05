@@ -413,7 +413,7 @@ async function inspect() {
         ElMessage.success('已检查登录态，未提交签到')
     } catch (reason) {
         inspection.value = null
-        const error = reason as Error & { code?: string; diagnostic?: { stage: string; durationMs: number; connection: string; upstreamStatus?: number; cfRay?: string; checkedAt: string } }
+        const error = reason as Error & { code?: string; diagnostic?: { stage: string; durationMs: number; connection: string; upstreamStatus?: number; initialUpstreamStatus?: number; transportCode?: string; cfRay?: string; checkedAt: string } }
         const detail = error.diagnostic
         inspectionFailure.value = [
             `站点：${siteName.value}`,
@@ -424,6 +424,8 @@ async function inspect() {
             detail && `耗时：${detail.durationMs} ms`,
             detail && `连接方式：${detail.connection}`,
             detail?.upstreamStatus && `上游 HTTP 状态：${detail.upstreamStatus}`,
+            detail?.initialUpstreamStatus && `初始请求 HTTP 状态：${detail.initialUpstreamStatus}`,
+            detail?.transportCode && `传输错误：${detail.transportCode}`,
             detail?.cfRay && `CF-Ray：${detail.cfRay}`
         ].filter(Boolean).join('\n')
         inspectionDialog.value = true
