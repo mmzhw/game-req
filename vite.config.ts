@@ -2,17 +2,14 @@ import { fileURLToPath, URL } from 'node:url'
 import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
-import vueJsx from '@vitejs/plugin-vue-jsx'
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
 const backend = `http://127.0.0.1:${process.env.GAME_REQ_PORT || 3000}`
 
 // https://vitejs.dev/config/
 export default defineConfig(() => {
-    // 根据当前工作目录中的 `mode` 加载 .env 文件
-    // 设置第三个参数为 '' 来加载所有环境变量，而不管是否有 `VITE_` 前缀。
     return {
-        plugins: [vue(), vueJsx()],
+        plugins: [vue()],
         resolve: {
             alias: {
                 '@': fileURLToPath(new URL('./src', import.meta.url))

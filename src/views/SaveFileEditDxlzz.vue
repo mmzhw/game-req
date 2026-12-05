@@ -2,7 +2,6 @@
 import { Close, Plus, UploadFilled } from '@element-plus/icons-vue'
 import { ref } from 'vue'
 import _ from 'lodash'
-import moment from 'moment'
 import { downloadFile } from '@/utils/download-file'
 
 const itemList = ref<any>([])
@@ -78,7 +77,7 @@ const save = () => {
                 }
             })
         })
-        downloadFile(originObj, `SaveFile_${moment().unix()}.decrypted`)
+        downloadFile(originObj, `SaveFile_${Math.floor(Date.now() / 1000)}.decrypted`)
     } catch (e: any) {
         alert('请检查是否有错误的格式')
         console.log(e?.message || e)

@@ -5,12 +5,12 @@ import { fileURLToPath } from 'node:url'
 import { createHash, randomUUID } from 'node:crypto'
 import { LaowangClient, CheckinError, parseCookieHeader, SITE } from './laowang.js'
 
-export const TIME_ZONE = 'Asia/Shanghai'
-export const DEFAULT_DATA_DIR = fileURLToPath(new URL('../data/checkin/', import.meta.url))
+const TIME_ZONE = 'Asia/Shanghai'
+const DEFAULT_DATA_DIR = fileURLToPath(new URL('../data/checkin/', import.meta.url))
 export function shanghaiDate(now = new Date()) {
     return new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
 }
-export function scheduledAt(date, time) {
+function scheduledAt(date, time) {
     return new Date(date + 'T' + time + ':00+08:00')
 }
 function tomorrow(date) {
@@ -27,7 +27,6 @@ function dailyDue(config, date) {
     return new Date(scheduledAt(date, '00:00').getTime() + (start + (draw % (end - start + 1))) * 60000)
 }
 export function nextRun(config, now, alreadyClaimed) {
-    if (!config.enabled || !config.cookie) return null
     const date = shanghaiDate(now),
         due = dailyDue(config, date)
     return (alreadyClaimed || new Date(config.activatedAt || now) > due ? dailyDue(config, tomorrow(date)) : due).toISOString()
@@ -43,7 +42,7 @@ export function recordName(account, date) {
         '.json'
     )
 }
-const defaults = { enabled: false, time: '08:00', scheduleMode: 'fixed', randomStart: '08:00', randomEnd: '10:00', scheduleSeed: '', timeZone: TIME_ZONE, account: 'mmzhw51', authMode: 'cookie', cookie: '', password: '', allowInsecureLogin: false, fingerprint: '', proxy: '', activatedAt: null, credentialsUpdatedAt: null }
+const defaults = { enabled: false, time: '08:00', scheduleMode: 'fixed', randomStart: '08:00', randomEnd: '10:00', scheduleSeed: '', timeZone: TIME_ZONE, account: '', authMode: 'cookie', cookie: '', password: '', allowInsecureLogin: false, fingerprint: '', proxy: '', activatedAt: null, credentialsUpdatedAt: null }
 const DEFAULT_EXECUTION_TIMEOUT_MS = 180000
 function withDeadline(task, timeoutMs, abort) {
     let timer
@@ -98,6 +97,11 @@ export class CheckinService {
         this.clientFactory = clientFactory
         this.clock = clock
         this.config = { ...defaults }
+        if (site.passwordOnly) {
+            this.config.authMode = 'password'
+            delete this.config.cookie
+        }
+        this.passwordSession = undefined
         this.running = false
         this.timer = null
         this.writeQueue = Promise.resolve()
@@ -113,7 +117,8 @@ export class CheckinService {
             if (purgeQdFallback) {
                 for (const key of obsoleteQdKeys) delete saved[key]
             }
-            this.config = { ...defaults, ...saved }
+            this.config = { ...this.config, ...saved }
+            if (this.site.passwordOnly) delete this.config.cookie
             if (purgeQdFallback) await atomicWrite(this.configFile, this.config)
         } catch (error) {
             if (error.code !== 'ENOENT') throw error
@@ -128,6 +133,7 @@ export class CheckinService {
         if (this.site.supportsPassword && config.authMode === 'password') {
             return !!config.account && !!config.password && (this.site.requiresInsecureLogin === false || config.allowInsecureLogin === true)
         }
+        if (this.site.passwordOnly) return false
         return !!config.cookie && (!this.site.requiresFingerprint || !!config.fingerprint)
     }
     executionTimeoutMs() {
@@ -152,16 +158,19 @@ export class CheckinService {
             if (!['http:', 'https:'].includes(url.protocol) || url.hash || url.search) throw new CheckinError('CONFIG_INVALID', '代理需使用 http:// 或 https:// 地址')
         }
         const authMode = this.site.passwordOnly ? 'password' : this.site.supportsPassword ? String(input.authMode || this.config.authMode || 'cookie') : 'cookie'
+        if (this.site.passwordOnly && input.authMode !== undefined && input.authMode !== 'password') throw new CheckinError('CONFIG_INVALID', `${this.site.name}仅支持账号密码登录`)
         if (!['cookie', 'password'].includes(authMode)) throw new CheckinError('CONFIG_INVALID', '请选择 Cookie 或账号密码登录')
         let cookie = this.config.cookie,
             password = this.config.password,
             fingerprint = this.config.fingerprint
-        if (authMode === 'cookie' && typeof input.cookie === 'string' && input.cookie.trim()) cookie = [...this.site.parseCookie(input.cookie.trim())].map(([key, value]) => key + '=' + value).join('; ')
-        if (this.site.supportsPassword && typeof input.password === 'string' && input.password) {
+        const newCookie = authMode === 'cookie' && typeof input.cookie === 'string' && input.cookie.trim()
+        const newPassword = this.site.supportsPassword && typeof input.password === 'string' && input.password
+        if (newCookie) cookie = [...this.site.parseCookie(newCookie)].map(([key, value]) => key + '=' + value).join('; ')
+        if (newPassword) {
             if (input.password.length > 256 || /[\r\n]/.test(input.password)) throw new CheckinError('CONFIG_INVALID', `${this.site.name}密码格式不正确`)
             password = input.password
         }
-        if (this.site.supportsPassword && authMode === 'password' && account !== this.config.account && !input.password) throw new CheckinError('CONFIG_INVALID', '切换账号时请重新填写密码')
+        if (authMode === 'password' && account !== this.config.account && !newPassword) throw new CheckinError('CONFIG_INVALID', '切换账号时请重新填写密码')
         if (input.fingerprint !== undefined) {
             if (!/^[a-f0-9]{32}$/i.test(input.fingerprint)) throw new CheckinError('CONFIG_INVALID', '浏览器标识格式不正确')
             fingerprint = input.fingerprint
@@ -174,8 +183,12 @@ export class CheckinService {
         const scheduleChanged = scheduleMode !== this.config.scheduleMode || (scheduleMode === 'fixed' ? input.time !== this.config.time : randomStart !== this.config.randomStart || randomEnd !== this.config.randomEnd)
         const newActivation = input.enabled && (!this.config.enabled || scheduleChanged || account !== this.config.account)
         const scheduleSeed = this.config.scheduleSeed || (scheduleMode === 'random' ? randomUUID() : '')
-        const credentialsChanged = !!input.cookie?.trim() || !!input.password || authMode !== this.config.authMode || account !== this.config.account
+        const credentialsChanged = !!newCookie || !!newPassword || authMode !== this.config.authMode || account !== this.config.account || allowInsecureLogin !== this.config.allowInsecureLogin
         this.config = { ...this.config, enabled: input.enabled, time: input.time, scheduleMode, randomStart, randomEnd, scheduleSeed, account, proxy, authMode, cookie, password, allowInsecureLogin, fingerprint, timeZone: TIME_ZONE, activatedAt: newActivation ? now : this.config.activatedAt, credentialsUpdatedAt: credentialsChanged ? now : this.config.credentialsUpdatedAt, updatedAt: now }
+        if (this.site.passwordOnly) {
+            delete this.config.cookie
+            this.passwordSession = undefined
+        }
         if (this.drawsDir && typeof input.lotteryEnabled === 'boolean') {
             this.config.lotteryEnabled = input.lotteryEnabled
             if (input.lotteryEnabled && !this.config.lotteryActivatedAt) this.config.lotteryActivatedAt = now
@@ -252,12 +265,13 @@ export class CheckinService {
         const today = await this.readRecord(config.account, date)
         const retry = this.signRetry(config, date, today)
         const retryAvailable = !!retry && !(await lockExists(retry.lock))
-        const retryAt = retryAvailable && config.enabled && this.credentialsReady(config) ? retry.due?.toISOString() : null
+        const canSchedule = config.enabled && this.credentialsReady(config)
+        const retryAt = canSchedule && retryAvailable ? retry.due?.toISOString() : null
         const drawPending = this.drawsDir && config.lotteryEnabled && new Date(config.lotteryActivatedAt) <= dailyDue(config, date) &&
             !(await this.readRecord(config.account, date, this.drawsDir))
         return {
             running: this.running,
-            nextRunAt: retryAt || nextRun({ ...config, cookie: this.credentialsReady(config) ? config.cookie || '[password]' : '' }, now, !!today && !drawPending),
+            nextRunAt: canSchedule ? retryAt || nextRun(config, now, !!today && !drawPending) : null,
             todayClaimed: !!today && !retryAvailable,
             retryAvailable,
             nextIsRetry: !!retryAt
@@ -287,21 +301,27 @@ export class CheckinService {
         const { running, nextRunAt } = await this.scheduleState(config, this.clock())
         return { id: this.site.id, name: this.site.name, site: this.site.url, enabled: config.enabled, scheduleMode: config.scheduleMode, running, nextRunAt }
     }
-    async saveSession(client, revision) {
+    async saveSession(client, config) {
+        if (this.site.passwordOnly) {
+            // Cache only sessions issued through the password flow, never in config.json.
+            if (this.config === config) this.passwordSession = client.sessionId
+            return
+        }
         const cookie = client.cookieHeader()
-        if (cookie && this.config.credentialsUpdatedAt === revision) {
+        if (cookie && this.config.credentialsUpdatedAt === config.credentialsUpdatedAt) {
             this.config.cookie = cookie
             await this.persistConfig()
         }
     }
     async inspect() {
         if (this.running) throw new CheckinError('BUSY', '正在签到，请稍后检查登录态')
+        const config = this.config
+        if (this.site.passwordOnly && !this.credentialsReady(config)) throw new CheckinError('CONFIG_INVALID', '请先保存完整的账号密码配置')
         const controller = new AbortController()
-        const revision = this.config.credentialsUpdatedAt,
-            client = this.clientFactory({ ...this.config, signal: controller.signal })
+        const client = this.clientFactory({ ...config, signal: controller.signal }, this.passwordSession)
         try {
             const result = await withDeadline(Promise.resolve().then(() => client.inspect()), this.executionTimeoutMs(), () => controller.abort())
-            await this.saveSession(client, revision)
+            await this.saveSession(client, config)
             return { account: result.account, signed: result.signed, counters: result.counters, checkedAt: this.clock().toISOString() }
         } finally {
             controller.abort()
@@ -313,7 +333,7 @@ export class CheckinService {
         if (!dir) throw new CheckinError('CONFIG_INVALID', '此站点不支持免费抽奖')
         const action = draw ? '免费抽奖' : '签到'
         if (this.running) throw new CheckinError('BUSY', '已有签到任务正在执行')
-        const config = { ...this.config },
+        const config = this.config,
             date = shanghaiDate(this.clock())
         if (!this.credentialsReady(config)) throw new CheckinError('CONFIG_INVALID', '请先保存完整的登录信息')
         this.running = true
@@ -349,7 +369,7 @@ export class CheckinService {
             }
             await atomicWrite(file, record)
             controller = new AbortController()
-            client = this.clientFactory({ ...config, signal: controller.signal })
+            client = this.clientFactory({ ...config, signal: controller.signal }, this.config === config ? this.passwordSession : undefined)
             let result
             try {
                 const task = (draw ? client.draw : client.execute).call(client, {
@@ -372,7 +392,7 @@ export class CheckinService {
             }
             Object.assign(record, result, { phase: 'finished', finishedAt: this.clock().toISOString() })
             await atomicWrite(file, record)
-            await this.saveSession(client, config.credentialsUpdatedAt)
+            await this.saveSession(client, config)
             return { duplicate: false, record }
         } catch (error) {
             if (!record) throw error
@@ -416,10 +436,6 @@ export class CheckinService {
         if (this.timer) return
         this.tick().catch((error) => console.error('[CHECKIN] scheduler:', error.code || error.name))
         this.timer = setInterval(() => this.tick().catch((error) => console.error('[CHECKIN] scheduler:', error.code || error.name)), 10000)
-    }
-    stop() {
-        clearInterval(this.timer)
-        this.timer = null
     }
 }
 

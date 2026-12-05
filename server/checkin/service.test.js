@@ -17,6 +17,8 @@ const fingerprint = 'a'.repeat(32)
 const account = 'mmzhw51'
 const before = { lxtdays: 236, lxdays: 8, lxreward: 6, lxlevel: 7 }
 const after = { lxtdays: 237, lxdays: 9, lxreward: 4, lxlevel: 7 }
+const fnatSite = { id: 'fnat', name: 'FNAT', url: 'https://frp.fnat.cc', supportsPassword: true, passwordOnly: true, requiresInsecureLogin: true, supportsLottery: true }
+const fnatCredentials = { password: 'private-password', allowInsecureLogin: true }
 async function fixture(t, { execute, clock = () => new Date('2026-11-24T00:00:00Z') } = {}) {
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-checkin-'))
     t.after(() => {
@@ -54,7 +56,7 @@ test('FNAT scheduling keeps draw submission and unknown outcomes separate from s
     const options = {
         dataDir,
         clock: () => now,
-        site: { id: 'fnat', name: 'FNAT', url: 'https://frp.fnat.cc', requiresFingerprint: false, parseCookie: parseCookieHeader, supportsLottery: true },
+        site: fnatSite,
         clientFactory: () => ({
             cookieHeader: () => cookie,
             close() {},
@@ -72,7 +74,7 @@ test('FNAT scheduling keeps draw submission and unknown outcomes separate from s
     }
     const service = await new CheckinService(options).init()
     assert.equal((await service.state()).lottery.enabled, false)
-    await service.saveConfig({ enabled: true, time: '08:00', account, cookie, lotteryEnabled: true })
+    await service.saveConfig({ enabled: true, time: '08:00', account, ...fnatCredentials, lotteryEnabled: true })
     now = new Date('2026-11-24T00:00:01Z')
     await service.tick()
     const restarted = await new CheckinService(options).init()
@@ -86,35 +88,33 @@ test('FNAT scheduling keeps draw submission and unknown outcomes separate from s
     assert.equal(state.runtime.nextRunAt, '2026-11-25T00:00:00.000Z')
 
     now = new Date('2026-11-24T00:01:00Z')
-    const refreshed = await restarted.saveConfig({ enabled: true, time: '08:00', account, cookie: cookie.replace('private-test-auth', 'refreshed-auth'), lotteryEnabled: true })
+    const refreshed = await restarted.saveConfig({ enabled: true, time: '08:00', account, ...fnatCredentials, password: 'refreshed-password', lotteryEnabled: true })
     assert.equal(refreshed.lottery.todayClaimed, true)
     assert.equal((await restarted.run('manual', true)).duplicate, true)
     assert.equal(drawPosts, 1)
 })
 
-test('FNAT allows only a manual draw retry after a zero-submission session failure and Cookie save', async (t) => {
+test('FNAT allows only a manual draw retry after a zero-submission session failure and password save', async (t) => {
     const { dataDir } = await fixture(t)
     let now = new Date('2026-11-23T23:59:00Z')
     let submissions = 0
-    const freshCookie = cookie.replace('private-test-auth', 'refreshed-auth')
     const options = {
         dataDir,
         clock: () => now,
-        site: { id: 'fnat', name: 'FNAT', url: 'https://frp.fnat.cc', requiresFingerprint: false, parseCookie: parseCookieHeader, supportsLottery: true },
+        site: fnatSite,
         clientFactory: (config) => ({
-            cookieHeader: () => config.cookie,
             close() {},
             async draw({ beforePost }) {
-                if (config.cookie === cookie) throw new CheckinError('SESSION_EXPIRED', '过期')
+                if (config.password === fnatCredentials.password) throw new CheckinError('SESSION_EXPIRED', '过期')
                 await beforePost()
                 submissions++
                 return { status: 'success', message: '抽奖完成', checkinPosts: 1 }
             }
         })
     }
-    const settings = { enabled: true, time: '08:00', account, lotteryEnabled: true }
+    const settings = { enabled: true, time: '08:00', account, lotteryEnabled: true, allowInsecureLogin: true }
     const service = await new CheckinService(options).init()
-    await service.saveConfig({ ...settings, cookie })
+    await service.saveConfig({ ...settings, ...fnatCredentials })
     now = new Date('2026-11-24T00:00:01Z')
     const failed = (await service.run('manual', true)).record
     assert.equal(failed.code, 'SESSION_EXPIRED')
@@ -122,8 +122,8 @@ test('FNAT allows only a manual draw retry after a zero-submission session failu
     assert.equal((await service.state()).lottery.todayClaimed, true)
     assert.equal((await service.run('manual', true)).duplicate, true)
     now = new Date('2026-11-24T00:01:00Z')
-    assert.equal((await service.saveConfig({ ...settings, cookie: '' })).lottery.todayClaimed, true)
-    assert.equal((await service.saveConfig({ ...settings, cookie: freshCookie })).lottery.todayClaimed, false)
+    assert.equal((await service.saveConfig({ ...settings, cookie: 'PHPSESSID=ignored' })).lottery.todayClaimed, true)
+    assert.equal((await service.saveConfig({ ...settings, password: 'refreshed-password' })).lottery.todayClaimed, false)
     assert.equal((await service.run('scheduled', true)).duplicate, true)
     const restarted = await new CheckinService(options).init()
     assert.equal((await restarted.state()).lottery.todayClaimed, false)
@@ -134,11 +134,23 @@ test('FNAT allows only a manual draw retry after a zero-submission session failu
 })
 
 test('Shanghai 08:00 schedule uses the next morning when enabled after the time', () => {
-    const config = { enabled: true, cookie, time: '08:00', activatedAt: '2026-11-23T09:50:00Z' }
+    const config = { time: '08:00', activatedAt: '2026-11-23T09:50:00Z' }
     assert.equal(shanghaiDate(new Date('2026-11-23T16:01:00Z')), '2026-11-24')
     assert.equal(nextRun(config, new Date('2026-11-23T09:50:00Z'), false), '2026-11-24T00:00:00.000Z')
     assert.equal(nextRun(config, new Date('2026-11-24T00:01:00Z'), false), '2026-11-24T00:00:00.000Z')
     assert.equal(nextRun(config, new Date('2026-11-24T00:01:00Z'), true), '2026-11-25T00:00:00.000Z')
+})
+
+test('a fresh installation does not prefill an account or schedule a job', async (t) => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-empty-checkin-'))
+    t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+    const service = await new CheckinService({ dataDir }).init()
+    const state = await service.state()
+    assert.equal(state.config.account, '')
+    assert.equal(state.config.enabled, false)
+    assert.equal(state.config.credentialsReady, false)
+    assert.equal(state.runtime.nextRunAt, null)
+    assert.equal((await service.siteSummary()).nextRunAt, null)
 })
 
 test('random plan stays in range, catches up after restart, and advances after execution', async (t) => {
@@ -526,6 +538,7 @@ test('password login mode is opt-in and never exposes the saved password', async
     const state = await service.saveConfig({ enabled: true, time: '08:00', account, authMode: 'password', password: 'private-password', allowInsecureLogin: true, proxy: '' })
     assert.equal(state.config.authMode, 'password')
     assert.equal(state.config.hasPassword, true)
+    assert.equal(state.config.hasCookie, false)
     assert.equal(state.config.credentialsReady, true)
     assert.ok(state.runtime.nextRunAt)
     assert.doesNotMatch(JSON.stringify(state), /private-password/)
@@ -533,30 +546,50 @@ test('password login mode is opt-in and never exposes the saved password', async
     assert.equal(service.config.cookie, 'PHPSESSID=renewed-session')
 })
 
-test('password login mode ignores an unrelated Cookie field', async (t) => {
-    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-password-only-checkin-'))
-    t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
-    let cookieParses = 0
-    const service = await new CheckinService({
-        dataDir,
-        site: {
-            id: 'fnat-password-only-test',
-            name: 'FNAT',
-            url: 'https://frp.fnat.cc',
-            requiresFingerprint: false,
-            supportsPassword: true,
-            parseCookie: () => {
-                cookieParses++
-                throw new Error('password mode must not parse Cookie input')
-            }
-        }
-    }).init()
-    const state = await service.saveConfig({ enabled: true, time: '08:00', account, authMode: 'password', cookie: 'not-a-fnat-cookie', password: 'private-password', allowInsecureLogin: true, proxy: '' })
-    assert.equal(cookieParses, 0)
-    assert.equal(state.config.authMode, 'password')
-    assert.equal(state.config.hasPassword, true)
-    assert.equal(state.config.hasCookie, false)
+test('FNAT starts with no credentials and never accepts Cookie authentication', async (t) => {
+    const { dataDir } = await fixture(t)
+    const service = await new CheckinService({ dataDir, site: fnatSite, clientFactory: () => assert.fail('must not create an FNAT client') }).init()
+    const initial = await service.state()
+    assert.equal(initial.config.authMode, 'password')
+    assert.equal(initial.config.capabilities.passwordOnly, true)
+    assert.equal(initial.config.credentialsReady, false)
+    assert.equal(initial.runtime.nextRunAt, null)
+    await service.tick()
+    await assert.rejects(() => service.inspect(), { code: 'CONFIG_INVALID' })
+    await assert.rejects(() => service.run(), { code: 'CONFIG_INVALID' })
+    const settings = { enabled: true, time: '08:00', account, cookie: 'PHPSESSID=manual-cookie' }
+    await assert.rejects(() => service.saveConfig({ ...settings, authMode: 'cookie' }), /仅支持账号密码/)
+    await assert.rejects(() => service.saveConfig(settings), { code: 'CONFIG_INVALID' })
+    await assert.rejects(() => service.saveConfig({ ...settings, password: fnatCredentials.password }), /确认 HTTP 登录风险/)
+    const state = await service.saveConfig({ ...settings, ...fnatCredentials })
     assert.equal(state.config.credentialsReady, true)
+    assert.equal(state.config.hasCookie, false)
+    assert.equal(Object.hasOwn(JSON.parse(await fs.readFile(service.configFile, 'utf8')), 'cookie'), false)
+})
+
+test('FNAT reuses server-issued sessions in memory and never exposes or persists them', async (t) => {
+    const { dataDir } = await fixture(t)
+    const sessions = []
+    const options = {
+        dataDir, site: fnatSite,
+        clientFactory: (config, sessionId) => {
+            assert.equal(Object.hasOwn(config, 'cookie'), false)
+            sessions.push(sessionId)
+            return { sessionId: 'server-issued-session', close() {}, inspect: async () => ({ account: config.account, signed: false }) }
+        }
+    }
+    const service = await new CheckinService(options).init()
+    const settings = { enabled: false, time: '08:00', account, ...fnatCredentials }
+    await service.saveConfig(settings)
+    await service.inspect()
+    await service.inspect()
+    const restarted = await new CheckinService(options).init()
+    await restarted.inspect()
+    await service.saveConfig({ ...settings, password: 'new-password' })
+    await service.inspect()
+    assert.deepEqual(sessions, [undefined, 'server-issued-session', undefined, undefined])
+    assert.doesNotMatch(JSON.stringify(await service.state()), /server-issued-session|new-password/)
+    assert.doesNotMatch(await fs.readFile(service.configFile, 'utf8'), /server-issued-session|"cookie"/)
 })
 
 test('page parsing validates account, counters and signed state before acting', () => {

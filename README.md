@@ -1,40 +1,124 @@
-## 首次启动
+# 游戏工具箱
 
-新容器不预置用户名和密码。使用全新数据卷首次打开页面时，填写用户名、密码和确认密码即可创建唯一管理员。密码只要求非空。成功后直接登录，注册入口关闭。首次注册前仅在本机或可信内网开放服务。
+一个可自托管的后台工具，包含游戏请求管理、物品目录、存档编辑和每日签到。生产环境由同一个 Node.js 服务提供静态页面、API、WebSocket 和后台调度，无需单独部署数据库、Redis 或 QD 签到服务。
 
-本地开发使用 Node.js 24，在项目根目录分别运行 `pnpm run node:dev` 和 `pnpm run dev`，打开 Vite 显示的地址。本地数据默认位于 `server/data`。
+## 功能
 
-## Docker 部署与页面更新
+| 模块 | 用途 |
+| --- | --- |
+| 游戏控制台 | 管理游戏及请求模板、提交游戏后台请求并查看反馈。仅用于有权限操作的服务。 |
+| 物品目录 | 查询、定位、编辑物品，支持批量导入预览与确认。首次启动会读取内置目录。 |
+| 存档编辑 | 支持《大侠立志传》和《下一站江湖 2》存档；修改前请保留原始存档。 |
+| 每日签到 | 支持老王论坛、FNAT、司机社、万能福利吧、VR魔趣网和 VR玩吧。各站点可独立配置认证、时间与代理，详见 [每日签到](server/checkin/README.md)。 |
+| 后台维护 | 单管理员初始化、登录与会话管理；Docker 部署另支持网页更新和重启。 |
 
-通过 `192.168.200.130 / 192.168.40.128   root/123` 构建并发布 Docker Hub 镜像的完整步骤见 [Docker 镜像构建与发布](docs/docker-image-release.md)。
+## 技术栈与开源组件
 
-首次启用新版后台请换镜像，不要在旧版上单独上传前端包。在项目根目录运行 `pnpm run build-only` 后构建镜像：
+下表说明本项目如何使用各上游组件。JavaScript 解析版本见 pnpm-lock.yaml，容器与 Python 依赖见 docker/Dockerfile。
 
-```sh
-docker build -f docker/Dockerfile -t game-req .
-docker run -d --name game-req --restart unless-stopped -p 127.0.0.1:3000:3000 \
-  -v /your/game-req-data:/opt/server/data game-req
-docker logs game-req
-```
+| 层次 | 组件 | 在本项目中的用途 |
+| --- | --- | --- |
+| 前端 | [Vue 3](https://vuejs.org/)、[Vue Router](https://router.vuejs.org/)、[Element Plus](https://element-plus.org/) 与 @element-plus/icons-vue | 单文件组件、Hash 路由、登录守卫，以及表单、表格、对话框和图标。 |
+| 构建 | [Vite](https://vite.dev/) 与 Vue 插件、[TypeScript](https://www.typescriptlang.org/)、vue-tsc、[Sass](https://sass-lang.com/)、[pnpm](https://pnpm.io/) | 开发服务器与代理、Vue 类型检查、SCSS、主应用与弹窗双入口构建、依赖锁定。 |
+| 前端工具 | [Lodash](https://lodash.com/) | 存档和游戏请求配置的数据处理。 |
+| 服务端 | [Node.js 24](https://nodejs.org/)、[Koa](https://koajs.com/)、koa-router、koa-body、koa-static、[ws](https://github.com/websockets/ws) | HTTP 中间件、API 路由、JSON 与文件上传、静态资源、WebSocket 执行反馈。 |
+| 网络 | [Axios](https://axios-http.com/)、qs、[https-proxy-agent](https://github.com/TooTallNate/proxy-agents) | 前端 API、游戏和部分签到请求、查询参数序列化、可选代理连接。 |
+| 数据与认证 | [SQLite](https://sqlite.org/)（Node 内置 node:sqlite）、node:crypto | 管理员、会话、游戏与物品数据；管理员密码用 scrypt 和随机盐派生哈希。签到使用独立的文件配置、记录和锁。 |
+| 签到 | [wreq-js](https://github.com/sqdshguy/wreq-js)、[Sharp](https://sharp.pixelplumbing.com/)、[PycURL](https://pycurl.io/)、[PyPasser](https://pypi.org/project/PyPasser/) | 针对不同站点的 HTTP 传输和图像处理；Python 只用于指定路径，不需要常驻浏览器进程。 |
+| 部署与更新 | [Docker](https://www.docker.com/)、[PM2](https://pm2.io/)、[compressing](https://github.com/node-modules/compressing) | 封装运行环境、管理服务进程、生成和解包 ZIP。运行镜像组合 Node Alpine 和 a76yyyy/pycurl 基础镜像。 |
+| 维护 | node:test、ESLint、Prettier | 离线回归测试、代码检查和格式化。 |
 
-- 持久化整个 `/opt/server/data`，包括管理员和会话 (`app.db`)、游戏配置与物品数据 (`items.db`)，以及 `checkin/` 下的签到配置、锁和记录。备份时先停止容器，再复制整个数据目录；备份含凭据，请勿公开。
-- 如果旧版仅挂载 `/opt/server/data/checkin`，先停止旧容器并备份，将原挂载目录的内容迁至新数据卷的 `checkin/` 子目录，再启动新容器。原有签到配置会继续生效，避免两个实例同时执行。已有管理员的情况下换容器不会重新开放注册。
-- 线上使用 HTTPS 或可信内网。使用 HTTPS 反向代理时保留原始 `Host`、支持 `/ws` 升级、覆盖 `X-Forwarded-Proto`，仅在应用端口不能绕过可信代理时设置 `GAME_REQ_TRUST_PROXY=1`。使用应用自带 HTTPS 时，将证书只读挂载至独立目录并设置 `GAME_REQ_TLS_DIR`。
-- 忘记管理员密码时，从终端安全读入新密码，经 stdin 执行重置。例如在 Bash 中运行 `read -rs NEW_PASSWORD; printf '%s\n' "$NEW_PASSWORD" | docker exec -i game-req node /opt/server/runtime/admin/reset-password.js; unset NEW_PASSWORD`。重置会撤销此前所有会话，不影响业务数据。
-- 网页「服务更新」直接使用管理员登录会话。新版镜像不再需要设置 `GAME_REQ_UPDATE_TOKEN`；容器内部更新进程由镜像自动配置认证。
-- 运行 `node server/zip.js`，以当前 `package.json` 的版本生成两个更新包。
-- 前端更新：上传 `server/dist.zip`，只更换前端，不重启服务。需要新后台接口时不要单独用此包。
-- 服务端更新：上传 `server/release.zip`，包含前端、Node 服务端模块、`package.json` 和 `pnpm-lock.yaml`。容器先用锁文件安装生产依赖，成功后切换并重启；应用未通过健康检查时恢复原版本。进度与结果显示在「服务更新」页。
-- 页面更新适用于应用代码及容器内可安装的 Node 依赖。改变 Node、系统库、容器启动逻辑，或需要生命周期安装脚本的依赖时，使用新镜像。页面更新写入当前容器，替换容器前应将对应版本构建为镜像。
+本仓库未提供独立的 LICENSE 文件；上游组件的开源许可不等于本仓库代码、游戏数据或第三方素材的再发布许可。
 
-镜像构建后可在 Docker 主机运行 `python3 docker/smoke-update.py 镜像名`，验证两种更新包与失败回退。脚本只创建临时容器，不启用签到。
+## 目录
 
-## 游戏管理
+| 路径 | 用途 |
+| --- | --- |
+| `src/` | Vue 页面、组件、路由和后台 API 客户端。 |
+| `index.html`、`checkin-cookie.html` | 主应用和获取 Cookie 的独立弹窗入口。 |
+| `public/items/`、`public/db1_parsed.json` | 内置物品目录和存档编辑器读取的数据。 |
+| `node/` | 生成 db1_parsed.json 的源数据和脚本，不参与服务启动。 |
+| `server/` | Koa 入口、游戏与物品模块，以及 admin、checkin、update 子模块。 |
+| `docker/` | Dockerfile、PM2 配置和容器更新冒烟脚本。 |
+| `server/dist/`、`server/data/` | 分别是构建产物和本地持久化目录，不提交 Git。 |
 
-首次启动自动迁移内置游戏和 `public/items` 中的物品文件。侧栏「游戏管理」根据数据库动态生成游戏菜单；控制台支持新增、编辑、停用和删除游戏，每个游戏可独立配置任意数量、不同地址和不同参数的功能。在操作列中为对应游戏上传不超过 2 MB 的 UTF-8 `.txt`、`.text` 或 `.json` 文件，确认后整体替换当前物品；也可以进入分页编辑页面新增、修改或删除单条物品。
+## 本地开发
 
-## 每日签到
+使用 **Node.js 24.x** 和 **pnpm 10.28.0**。以下命令无需全局安装 pnpm：
 
-侧栏「每日签到」进入站点列表 `/#/checkin`，点击「老王论坛」进入 `/#/checkin/laowang`。支持 Cookie 更新、固定时间或在指定时段内每日随机执行、代理、登录检查和执行记录。后台独立运行，不要求浏览器常开。
+~~~sh
+npx --yes pnpm@10.28.0 install --frozen-lockfile
+~~~
 
-本地启动、Cookie 辅助插件和 Docker 持久化说明见 [每日签到说明](server/checkin/README.md)。
+从仓库根目录分别在两个终端执行：
+
+~~~sh
+npx --yes pnpm@10.28.0 run node:dev
+~~~
+
+~~~sh
+npx --yes pnpm@10.28.0 run dev
+~~~
+
+打开 Vite 打印的地址，默认 `http://127.0.0.1:5173`。开发服务器将 API、部分更新路径和 `/ws` 转发给 `127.0.0.1:3000`。若调整 `GAME_REQ_PORT`，两个进程均需设为同一端口。可选 Python 安装见 [签到说明](server/checkin/README.md#可选-python-依赖)。
+
+### 本地生产模式
+
+从仓库根目录运行（PowerShell）：
+
+~~~powershell
+npx --yes pnpm@10.28.0 run build-only
+$env:GAME_REQ_HOST = '127.0.0.1'
+$env:GAME_REQ_STATIC_DIR = (Resolve-Path ./server/dist).Path
+$env:NODE_ENV = 'production'
+node server/server.js
+~~~
+
+访问 `http://127.0.0.1:3000`。直接运行 Node 不启用网页更新。若需进程保活，可用 `server/ecosystem.config.cjs` 启动 PM2，其工作目录为 `server/`。
+
+## Docker 部署
+
+先生成 `server/dist`，再从仓库根目录构建。以下示例用 POSIX Shell，默认仅向宿主机本机开放：
+
+~~~sh
+npx --yes pnpm@10.28.0 run build-only
+docker build -f docker/Dockerfile -t game-req:local .
+docker volume create game-req-data
+docker run -d --name game-req --restart unless-stopped -p 127.0.0.1:3000:3000 -v game-req-data:/opt/server/data game-req:local
+~~~
+
+容器通过 PM2 运行主服务和更新进程。访问 `http://127.0.0.1:3000` 进行初始化。远程部署时先通过 SSH 转发或受限网络初始化，再开放访问。构建、冒烟与发布见 [Docker 镜像发布](docs/docker-image-release.md)。
+
+### 管理员与 HTTPS
+
+- **首次初始化**：登录页检测到空库后提供创建表单。只支持一个管理员，没有默认用户名或密码。不要把未初始化的实例暴露在公网。
+- **密码重置**：脚本从标准输入读取新密码并撤销旧会话。Bash 示例：`read -rs NEW_PASSWORD; printf '%s' "$NEW_PASSWORD" | node server/admin/reset-password.js; unset NEW_PASSWORD`。Docker 中把同样的输入管道传给 `docker exec -i game-req node /opt/server/runtime/admin/reset-password.js`。若本地设置了 `GAME_REQ_DATA_DIR`，重置时也需使用同一目录。
+- **HTTPS**：推荐由反向代理提供 TLS 并转发 WebSocket。只有后端无法绕过可信反代直接访问时才设置 `GAME_REQ_TRUST_PROXY=1`；反代应覆盖转发头并传递正确的原始 Host 和协议。若由 Node 直接提供 HTTPS，在生产模式设置 `GAME_REQ_TLS_DIR`，指向存有 `privkey.pem` 和 `fullchain.pem` 的私有目录；容器部署时只读挂载。此前依赖内置证书的部署需改为外部挂载或反代。
+- **凭据**：数据目录不是加密密钥库。不要共享站点密码、Cookie、代理配置与备份。曾提交的私钥从工作树删除后仍存在于 Git 历史；若还在使用，应更换密钥和证书，并按签发机构流程撤销旧证书。
+
+### 配置与数据
+
+| 环境变量 | 默认及用途 |
+| --- | --- |
+| `GAME_REQ_HOST`、`GAME_REQ_PORT` | 后端默认监听未指定地址和 3000；node:dev 绑定 127.0.0.1。容器内保持默认端口，外部端口通过端口映射调整。 |
+| `GAME_REQ_STATIC_DIR` | 默认为相对工作目录的 ./dist；从仓库根目录直接启动时指向 server/dist。 |
+| `GAME_REQ_DATA_DIR` | 本地 server/data，容器 /opt/server/data。包含 app.db（管理员与会话）和 items.db（游戏与物品）。 |
+| `CHECKIN_DATA_DIR` | 默认为业务数据目录下的 checkin/；保存各站点配置、执行记录与锁。 |
+| `GAME_REQ_TLS_DIR`、`GAME_REQ_TRUST_PROXY` | 分别用于生产模式下直接 HTTPS 与可信反代识别。 |
+| `FNAT_PYTHON`、`CHECKIN_PYCURL_PYTHON` | 两种可选签到路径的 Python 解释器。 |
+
+迁移前先停止服务，备份完整数据目录（含存在的 SQLite WAL 文件与签到锁）；独立签到目录也需一并备份。不要让两个实例同时执行同一账号的计划。镜像与发布包不能代替业务备份。
+
+## 测试、更新与回滚
+
+~~~sh
+npx --yes pnpm@10.28.0 test
+npx --yes pnpm@10.28.0 run type-check
+npx --yes pnpm@10.28.0 run build-only
+npx --yes pnpm@10.28.0 run package:update
+~~~
+
+- `test` 使用模拟网络和临时数据，覆盖管理员认证、游戏、物品、签到和更新包。不需要真实站点账号。可用 `checkin:test`、`update:test` 分开验证。
+- `build-only` 生成两个 HTML 入口及静态资源；`package:update` 生成 `server/dist.zip`（仅前端）和 `server/release.zip`（前端、Node 服务端和依赖清单）。`build` 是正式发版命令，会先修改 package.json 的版本号。
+- 容器后台的「服务更新」有两个上传入口。服务端更新会在容器内安装生产依赖；切换文件后检查服务，失败时尝试恢复上一版。只上传可信包，此流程不提供签名认证。
+- 网页更新不改变镜像或替换数据卷。重建容器会回到所选镜像的版本；Dockerfile、Python 依赖、更新进程等变更应重建镜像。程序回滚不等于数据库或签到记录回滚。

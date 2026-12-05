@@ -10,7 +10,7 @@ import koaStatic from 'koa-static'
 import { koaBody } from 'koa-body'
 import { WebSocketServer } from 'ws'
 import { CheckinService, registerCheckinRoutes } from './checkin/service.js'
-import { FnatClient, FNAT_SITE, parseFnatCookie } from './checkin/fnat.js'
+import { FnatClient, FNAT_SITE } from './checkin/fnat.js'
 import {
     VrmooClient,
     VrwanbaClient,
@@ -31,7 +31,7 @@ import { adminDatabaseFile, dataDir, openDatabase } from './admin/db.js'
 import { isUpdateUpload, registerUpdateRoutes } from './update/routes.js'
 
 console.log('process.env.NODE_ENV', process.env.NODE_ENV)
-let isDev = process.env.NODE_ENV === 'dev'
+const isDev = process.env.NODE_ENV === 'dev'
 
 /* 创建Koa应用实例 */
 const app = new Koa({ proxy: process.env.GAME_REQ_TRUST_PROXY === '1' })
@@ -42,8 +42,8 @@ auth.register(router)
 const checkinService = await new CheckinService({ dataDir: checkinDir }).init()
 const checkinSites = [
     {
-        site: { id: 'fnat', name: 'FNAT 内网穿透', url: FNAT_SITE, requiresFingerprint: false, parseCookie: parseFnatCookie, supportsLottery: true, supportsPassword: true, requiresInsecureLogin: true, executionTimeoutMs: 300000 },
-        clientFactory: (config) => new FnatClient(config)
+        site: { id: 'fnat', name: 'FNAT 内网穿透', url: FNAT_SITE, requiresFingerprint: false, supportsLottery: true, supportsPassword: true, passwordOnly: true, requiresInsecureLogin: true, executionTimeoutMs: 300000 },
+        clientFactory: (config, sessionId) => new FnatClient(config, undefined, undefined, sessionId)
     },
     {
         site: { id: 'xsijishe', name: '司机社', url: XSIJISHE_SITE, requiresFingerprint: false, parseCookie: parseXsijisheCookie },
@@ -71,9 +71,6 @@ registerUpdateRoutes(router, { root: process.cwd(), build })
 const STATIC_DIST = path.resolve(process.env.GAME_REQ_STATIC_DIR || './dist')
 const ITEMS_DIR = path.resolve(isDev ? './public/items' : path.join(STATIC_DIST, 'items'))
 const TLS_DIR = process.env.GAME_REQ_TLS_DIR
-const HTTPS_KEY = path.resolve(TLS_DIR || (isDev ? './server' : './dist'), './111.119.248.34.key')
-const HTTPS_CER = path.resolve(TLS_DIR || (isDev ? './server' : './dist'), './111.119.248.34_cer.crt')
-const HTTPS_CA = path.resolve(TLS_DIR || (isDev ? './server' : './dist'), './111.119.248.34_ca.crt')
 const DEFAULT_SESSION_TTL_MS = 10 * 60 * 1000
 const sessionCookieStore = new Map()
 
@@ -404,26 +401,20 @@ router
         }
     })
 
-/* 创建挂载Koa应用程序的https服务 */
-// 检查证书文件是否存在（开发环境强制使用HTTP）
-const hasCertFiles = !isDev && fs.existsSync(HTTPS_KEY) && fs.existsSync(HTTPS_CER) && fs.existsSync(HTTPS_CA)
-if (TLS_DIR && !hasCertFiles) throw new Error('GAME_REQ_TLS_DIR 未包含完整 HTTPS 证书')
+function tlsOptions(directory) {
+    const key = path.join(directory, 'privkey.pem')
+    const cert = path.join(directory, 'fullchain.pem')
+    if (fs.existsSync(key) || fs.existsSync(cert)) return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) }
 
-let mainServer
-if (hasCertFiles) {
-    // 如果证书文件存在，则创建HTTPS服务器
-    const options = {
-        key: fs.readFileSync(HTTPS_KEY),
-        cert: fs.readFileSync(HTTPS_CER),
-        ca: fs.readFileSync(HTTPS_CA)
-    }
-    mainServer = https.createServer(options, app.callback())
-    console.log('Using HTTPS server')
-} else {
-    // 如果证书文件不存在或开发环境，则使用HTTP服务器
-    mainServer = http.createServer(app.callback())
-    console.log('Using HTTP server' + (isDev ? ' (development mode)' : ' (certificates not found)'))
+    // Keep compatibility for existing deployments that explicitly mount the old layout.
+    const legacyKey = path.join(directory, '111.119.248.34.key')
+    const legacyCert = path.join(directory, '111.119.248.34_cer.crt')
+    const legacyCa = path.join(directory, '111.119.248.34_ca.crt')
+    return { key: fs.readFileSync(legacyKey), cert: fs.readFileSync(legacyCert), ca: fs.readFileSync(legacyCa) }
 }
+
+const useTls = !isDev && !!TLS_DIR
+const mainServer = useTls ? https.createServer(tlsOptions(TLS_DIR), app.callback()) : http.createServer(app.callback())
 
 const websocketServer = new WebSocketServer({ noServer: true, maxPayload: 1024 })
 mainServer.on('upgrade', (request, socket, head) => {
@@ -456,10 +447,5 @@ websocketServer.on('connection', (ws) => {
 mainServer.listen(Number(process.env.GAME_REQ_PORT || 3000), process.env.GAME_REQ_HOST, () => {
     checkinService.start()
     for (const service of otherCheckinServices) service.start()
-    let port = mainServer.address().port
-    if (hasCertFiles) {
-        console.log('应用实例，访问地址为 https://localhost:' + port)
-    } else {
-        console.log('应用实例，访问地址为 http://localhost:' + port)
-    }
+    console.log(`应用实例，访问地址为 ${useTls ? 'https' : 'http'}://localhost:${mainServer.address().port}`)
 })

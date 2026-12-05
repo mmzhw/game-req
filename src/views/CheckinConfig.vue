@@ -63,13 +63,6 @@
                         <el-input v-model="form.account" :placeholder="accountPlaceholder" maxlength="64" />
                         <p v-if="accountHelp" class="field-help">{{ accountHelp }}</p>
                     </el-form-item>
-                    <el-form-item v-if="supportsPassword && !passwordOnly" label="登录方式">
-                        <el-radio-group v-model="form.authMode">
-                            <el-radio-button value="cookie">Cookie / token</el-radio-button>
-                            <el-radio-button value="password">账号密码</el-radio-button>
-                        </el-radio-group>
-                        <p class="field-help">两种方式可独立使用。账号密码模式无需预先配置 Cookie，首次执行时会自动登录并保存会话。</p>
-                    </el-form-item>
                     <el-form-item v-if="!usesPassword">
                         <template #label>
                             <div class="cookie-label">
@@ -85,10 +78,10 @@
                     <template v-if="usesPassword">
                         <el-form-item :label="`${siteName}登录密码`">
                             <el-input v-model="form.password" type="password" show-password autocomplete="new-password" :placeholder="state?.config.hasPassword ? '密码已保存，留空会保留' : `输入${siteName}登录密码`" />
-                            <p class="field-help">无需填写 Cookie；密码只保存在后台签到数据目录，状态接口和执行记录不会返回原文。</p>
+                            <p class="field-help">密码只保存在后台签到数据目录，状态接口和执行记录不会返回原文。</p>
                         </el-form-item>
                         <template v-if="requiresInsecureLogin">
-                            <el-alert title="FNAT 当前会把 HTTPS 登录地址重定向到 HTTP，自动登录时账号密码可能以明文经过网络。" type="warning" :closable="false" show-icon class="login-warning" />
+                            <el-alert title="本项目的 FNAT 自动登录会通过 HTTP 提交账号密码，可能被网络中间方读取。" type="warning" :closable="false" show-icon class="login-warning" />
                             <el-checkbox v-model="form.allowInsecureLogin" class="risk-confirm">我确认并允许通过 FNAT 当前的 HTTP 登录入口自动登录</el-checkbox>
                         </template>
                     </template>
@@ -193,7 +186,7 @@
             </template>
         </ScrollDialog>
 
-        <ScrollDialog v-model="helperDialog" title="使用现有获取 Cookie 插件" width="min(560px, 92vw)">
+        <ScrollDialog v-if="!usesPassword" v-model="helperDialog" title="使用现有获取 Cookie 插件" width="min(560px, 92vw)">
             <ol class="helper-steps">
                 <li>在 Chrome 中右键你现有的“获取 Cookies”插件，打开“选项”。</li>
                 <li>
@@ -222,25 +215,22 @@ type SubmissionTrace = { request: PlatformRequest; response?: PlatformResponse; 
 type DiagnosticStep = { name: string; startedAt: string; durationMs: number; outcome: 'ok' | 'error'; httpStatus?: number; code?: string }
 type RunRecord = { date: string; account: string; source: string; status: string; message: string; startedAt: string; finishedAt?: string; checkinPosts: number; responseStatus?: number | null; submissionTrace?: SubmissionTrace; code?: string; network?: 'direct' | 'proxy'; diagnostics?: DiagnosticStep[]; before?: Counters; after?: Counters }
 type ScheduleMode = 'fixed' | 'random'
-type AuthMode = 'cookie' | 'password'
-type CheckinState = { config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; account: string; authMode?: AuthMode; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string }; runtime: { running: boolean; serverTime: string; nextRunAt: string | null; todayClaimed: boolean; retryAvailable?: boolean; nextIsRetry?: boolean }; records: RunRecord[]; lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] } }
+type CheckinState = { config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; account: string; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string }; runtime: { running: boolean; serverTime: string; nextRunAt: string | null; todayClaimed: boolean; retryAvailable?: boolean; nextIsRetry?: boolean }; records: RunRecord[]; lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] } }
 type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'vrwanba'
-type ProviderConfig = { name: string; page: string; supportsPassword?: boolean; passwordOnly?: boolean; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; accountLabel?: string; accountPlaceholder?: string; accountHelp?: string; cookieCheck?: (data: Record<string, unknown>) => boolean; cookieFilter?: (key: string) => boolean }
+type ProviderConfig = { name: string; page: string; passwordOnly?: boolean; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; accountLabel?: string; accountPlaceholder?: string; accountHelp?: string; cookieCheck?: (data: Record<string, unknown>) => boolean }
 const providers: Record<Provider, ProviderConfig> = {
     laowang: { name: '老王论坛', page: 'https://laowang.vip/plugin.php?id=k_misign:sign', requiresFingerprint: true, cookieCheck: (data) => !!data.X9wU_2132_auth && !!data.X9wU_2132_saltkey },
-    fnat: { name: 'FNAT', page: 'https://frp.fnat.cc/console/Sign', supportsPassword: true, requiresInsecureLogin: true, cookieCheck: (data) => !!data.PHPSESSID, cookieFilter: (key) => key === 'PHPSESSID' },
+    fnat: { name: 'FNAT', page: 'https://frp.fnat.cc/console/Sign', passwordOnly: true, requiresInsecureLogin: true },
     xsijishe: { name: '司机社', page: 'https://xsijishe.net/k_misign-sign.html', cookieCheck: (data) => !!data.SgL6_2132_auth && !!data.SgL6_2132_saltkey },
     wnflb: { name: '万能福利吧', page: 'https://www.wnflb2023.com/plugin.php?id=fx_checkin:list', cookieCheck: (data) => Object.keys(data).some((key) => key.endsWith('_auth') && !!data[key.slice(0, -5) + '_saltkey']) },
-    vrmoo: { name: 'VR魔趣网', page: 'https://www.vrmoo.net', supportsPassword: true, passwordOnly: true, accountLabel: '登录邮箱', accountPlaceholder: '填写 VR魔趣网登录邮箱', accountHelp: '必须填写站点登录邮箱，不是昵称或论坛用户名。' },
+    vrmoo: { name: 'VR魔趣网', page: 'https://www.vrmoo.net', passwordOnly: true, accountLabel: '登录邮箱', accountPlaceholder: '填写 VR魔趣网登录邮箱', accountHelp: '必须填写站点登录邮箱，不是昵称或论坛用户名。' },
     vrwanba: { name: 'VR玩吧', page: 'https://www.vrwanba.com', cookieCheck: (data) => Object.keys(data).some((key) => key.startsWith('wordpress_logged_in_')) }
 }
 const props = withDefaults(defineProps<{ provider?: Provider }>(), { provider: 'laowang' })
 const provider = computed(() => props.provider)
 const providerConfig = computed(() => providers[provider.value])
 const isFnat = computed(() => provider.value === 'fnat')
-const supportsPassword = computed(() => providerConfig.value.supportsPassword === true)
-const passwordOnly = computed(() => providerConfig.value.passwordOnly === true)
-const usesPassword = computed(() => passwordOnly.value || (supportsPassword.value && form.authMode === 'password'))
+const usesPassword = computed(() => providerConfig.value.passwordOnly === true)
 const requiresInsecureLogin = computed(() => providerConfig.value.requiresInsecureLogin === true)
 const requiresFingerprint = computed(() => providerConfig.value.requiresFingerprint === true)
 const siteName = computed(() => providerConfig.value.name)
@@ -266,7 +256,7 @@ const selectedRecord = ref<RunRecord | null>(null)
 const selectedAction = ref('签到')
 const diagnosticCopyInput = ref<HTMLTextAreaElement | null>(null)
 const localOrigin = window.location.origin
-const form = reactive({ enabled: false, lotteryEnabled: false, time: '08:00', scheduleMode: 'fixed' as ScheduleMode, randomStart: '08:00', randomEnd: '10:00', account: 'mmzhw51', authMode: 'cookie' as AuthMode, cookie: '', password: '', allowInsecureLogin: false, proxy: '', fingerprint: '' })
+const form = reactive({ enabled: false, lotteryEnabled: false, time: '08:00', scheduleMode: 'fixed' as ScheduleMode, randomStart: '08:00', randomEnd: '10:00', account: '', cookie: '', password: '', allowInsecureLogin: false, proxy: '', fingerprint: '' })
 const latest = computed(() => state.value?.records[0])
 const diagnosticSections = computed(() => {
     const record = selectedRecord.value
@@ -376,8 +366,8 @@ async function refresh(initial = false, quiet = false) {
         if (requestedProvider !== provider.value) return
         state.value = nextState
         if (initial && state.value) {
-            const { enabled, time, scheduleMode = 'fixed', randomStart = '08:00', randomEnd = '10:00', account, authMode = 'cookie', allowInsecureLogin = false, proxy } = state.value.config
-            Object.assign(form, { enabled, time, scheduleMode, randomStart, randomEnd, account, authMode, allowInsecureLogin, proxy, lotteryEnabled: state.value.lottery?.enabled ?? false })
+            const { enabled, time, scheduleMode = 'fixed', randomStart = '08:00', randomEnd = '10:00', account, allowInsecureLogin = false, proxy } = state.value.config
+            Object.assign(form, { enabled, time, scheduleMode, randomStart, randomEnd, account, allowInsecureLogin, proxy, lotteryEnabled: state.value.lottery?.enabled ?? false })
         }
         error.value = ''
     } catch (reason) {
@@ -390,10 +380,11 @@ async function refresh(initial = false, quiet = false) {
 async function save() {
     saving.value = true
     try {
+        const { cookie, password, allowInsecureLogin, fingerprint, ...settings } = form
         const credentials = usesPassword.value
-            ? { cookie: '', password: form.password, authMode: 'password' }
-            : { cookie: form.cookie, password: '' }
-        state.value = await api('/config', { ...form, ...credentials, fingerprint: form.fingerprint || undefined }, 'PUT')
+            ? { authMode: 'password', password, allowInsecureLogin }
+            : { authMode: 'cookie', cookie, fingerprint: fingerprint || undefined }
+        state.value = await api('/config', { ...settings, ...credentials }, 'PUT')
         form.lotteryEnabled = state.value?.lottery?.enabled ?? false
         form.cookie = ''
         form.password = ''
@@ -477,7 +468,7 @@ function receiveCookie(event: MessageEvent) {
         ElMessage.error(`未获取到${siteName.value}的完整登录信息，请确认该站点已登录`)
         return
     }
-    const pairs = Object.entries(data).filter(([key]) => !config.cookieFilter || config.cookieFilter(key))
+    const pairs = Object.entries(data)
     if (!pairs.every(([key, value]) => /^[A-Za-z0-9_]+$/.test(key) && typeof value === 'string' && !/[;\r\n]/.test(value))) {
         ElMessage.error('插件返回的 Cookie 格式不正确')
         return
@@ -485,15 +476,13 @@ function receiveCookie(event: MessageEvent) {
     form.cookie = pairs.map(([key, value]) => key + '=' + value).join('; ')
     ElMessage.success(`已获取${siteName.value} Cookie，请点击保存配置`)
 }
-watch(usesPassword, (password) => {
-    if (password) closeCookiePopup()
-})
 watch(provider, async () => {
     closeCookiePopup()
+    helperDialog.value = false
     state.value = null
     inspection.value = null
     error.value = ''
-    Object.assign(form, { authMode: passwordOnly.value ? 'password' : 'cookie', cookie: '', password: '', fingerprint: '', allowInsecureLogin: false })
+    Object.assign(form, { account: '', cookie: '', password: '', fingerprint: '', allowInsecureLogin: false })
     loading.value = true
     await refresh(true)
 })

@@ -29,7 +29,6 @@ import { Box, FolderOpened, RefreshRight, Upload } from '@element-plus/icons-vue
 import axios from 'axios'
 import ScrollDialog from './ScrollDialog.vue'
 
-declare const __Admin_VERSION__: string
 type Kind = 'frontend' | 'server' | 'restart'
 type Job = { id: string; phase: string; message: string }
 const emit = defineEmits<{ (event: 'uploadSuccess' | 'uploadError', message: string): void }>()

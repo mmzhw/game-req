@@ -77,17 +77,15 @@ export function solveFnatCaptcha(captchaId, proxy) {
     })
 }
 
-export function parseFnatCookie(value) {
-    const matches = typeof value === 'string' && !/[\r\n]/.test(value) ? [...value.matchAll(/(?:^|;)\s*PHPSESSID=([A-Za-z0-9,-]{1,256})(?=\s*(?:;|$))/g)] : []
-    if (matches.length !== 1) throw new CheckinError('COOKIE_INVALID', '请获取包含 PHPSESSID 的 FNAT 登录 Cookie')
-    return new Map([['PHPSESSID', matches[0][1]]])
-}
+const isLoginPage = (html) => typeof html === 'string' && /id=["']loginForm["']/i.test(html)
+const expiredSession = () => new CheckinError('SESSION_EXPIRED', 'FNAT 登录态已失效，请检查账号密码配置后重试')
 
 function assertAccount(html, account) {
-    if (typeof html !== 'string' || /id=["']loginForm["']/i.test(html)) throw new CheckinError('SESSION_EXPIRED', 'FNAT 登录态已失效，请手动登录后重新获取 Cookie')
+    if (isLoginPage(html)) throw expiredSession()
+    if (typeof html !== 'string') throw new CheckinError('UNKNOWN_PAGE', '未能识别 FNAT 登录页面信息')
     const name = html.match(/<p\b[^>]*\bclass=["'][^"']*\buser-name\b[^"']*["'][^>]*>([^<]+)<\/p>/i)?.[1].trim()
     if (!name) throw new CheckinError('UNKNOWN_PAGE', '未能识别 FNAT 登录页面信息')
-    if (name !== account) throw new CheckinError('ACCOUNT_MISMATCH', 'FNAT Cookie 对应的账号与配置不一致')
+    if (name !== account) throw new CheckinError('ACCOUNT_MISMATCH', 'FNAT 登录账号与配置不一致')
 }
 
 export function parseFnatPage(html, account) {
@@ -102,16 +100,15 @@ export function parseFnatPage(html, account) {
 }
 
 export class FnatClient {
-    constructor(config, transport = axios, captchaSolver = solveFnatCaptcha) {
+    constructor(config, transport = axios, captchaSolver = solveFnatCaptcha, sessionId) {
         this.config = config
-        this.cookies = config.cookie ? parseFnatCookie(config.cookie) : new Map()
+        this.sessionId = sessionId
         this.agent = config.proxy ? new HttpsProxyAgent(config.proxy) : undefined
         this.transport = transport
         this.captchaSolver = captchaSolver
     }
     cookieHeader() {
-        const session = this.cookies.get('PHPSESSID')
-        return session ? 'PHPSESSID=' + session : ''
+        return this.sessionId ? 'PHPSESSID=' + this.sessionId : ''
     }
     close() {
         this.agent?.destroy()
@@ -125,7 +122,7 @@ export class FnatClient {
             const index = first.indexOf('=')
             if (index < 1 || first.slice(0, index) !== 'PHPSESSID') continue
             const value = first.slice(index + 1)
-            if (value) this.cookies.set('PHPSESSID', value)
+            if (/^[A-Za-z0-9,-]{0,256}$/.test(value)) this.sessionId = value || undefined
         }
     }
     async send(method, url, options = {}, body) {
@@ -168,15 +165,13 @@ export class FnatClient {
             }
         }
         if (response.status === 401 || (response.status >= 300 && response.status < 400 && String(response.headers?.location).includes('/auth/login'))) {
-            throw new CheckinError('SESSION_EXPIRED', 'FNAT 登录态已失效，请手动登录后重新获取 Cookie')
+            throw expiredSession()
         }
         if (response.status !== 200) throw new CheckinError('HTTP_ERROR', `FNAT 返回 HTTP ${response.status}`)
         return response.data
     }
     async login() {
-        if (this.config.authMode !== 'password' || !this.config.password) throw new CheckinError('SESSION_EXPIRED', 'FNAT 登录态已失效，请重新获取 Cookie')
-        if (!this.config.allowInsecureLogin) throw new CheckinError('INSECURE_LOGIN_DISABLED', 'FNAT 登录会降级到 HTTP，请先确认风险后启用账号密码登录')
-        this.cookies.clear()
+        this.sessionId = undefined
         const start = await this.send('get', LOGIN_START)
         if (start.status !== 301 || start.headers?.location !== LOGIN_PAGE) throw new CheckinError('LOGIN_CHANGED', 'FNAT 登录入口跳转发生变化，已停止自动登录')
         const page = await this.send('get', LOGIN_PAGE, { headers: { Referer: LOGIN_START } })
@@ -206,15 +201,26 @@ export class FnatClient {
             loginSucceeded = false
         }
         if (submitted.status !== 302 || !loginSucceeded) throw new CheckinError('LOGIN_FAILED', 'FNAT 账号密码登录失败，请检查密码或平台风控状态')
-        if (!this.cookies.get('PHPSESSID')) throw new CheckinError('LOGIN_FAILED', 'FNAT 登录后未返回有效会话')
+        if (!this.sessionId) throw new CheckinError('LOGIN_FAILED', 'FNAT 登录后未返回有效会话')
     }
     async authenticatedGet(path, options = {}) {
-        try {
-            return await this.get(path, options)
-        } catch (error) {
-            if (!(error instanceof CheckinError) || error.code !== 'SESSION_EXPIRED' || this.config.authMode !== 'password') throw error
+        if (!this.config.account || !this.config.password) throw new CheckinError('CONFIG_INVALID', '请先保存 FNAT 账号和密码')
+        if (this.config.allowInsecureLogin !== true) throw new CheckinError('INSECURE_LOGIN_DISABLED', 'FNAT 登录会降级到 HTTP，请先确认风险后启用账号密码登录')
+        const load = async () => {
+            const page = await this.get(path, options)
+            if (isLoginPage(page)) throw expiredSession()
+            return page
+        }
+        if (!this.sessionId) {
             await this.login()
-            return this.get(path, options)
+            return load()
+        }
+        try {
+            return await load()
+        } catch (error) {
+            if (!(error instanceof CheckinError) || error.code !== 'SESSION_EXPIRED') throw error
+            await this.login()
+            return load()
         }
     }
     async page() {
