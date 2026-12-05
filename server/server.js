@@ -10,6 +10,7 @@ import koaStatic from 'koa-static'
 import { koaBody } from 'koa-body'
 import { WebSocketServer } from 'ws'
 import { CheckinService, registerCheckinRoutes } from './checkin/service.js'
+import { CheckinMail, registerCheckinMailRoutes } from './checkin/mail.js'
 import { FnatClient, FNAT_SITE } from './checkin/fnat.js'
 import {
     VrmooClient,
@@ -37,9 +38,12 @@ const isDev = process.env.NODE_ENV === 'dev'
 const app = new Koa({ proxy: process.env.GAME_REQ_TRUST_PROXY === '1' })
 const router = new Router()
 const checkinDir = process.env.CHECKIN_DATA_DIR || path.join(dataDir, 'checkin')
-const auth = new AdminAuth(openDatabase(adminDatabaseFile))
+const appDatabase = openDatabase(adminDatabaseFile)
+const auth = new AdminAuth(appDatabase)
 auth.register(router)
-const checkinService = await new CheckinService({ dataDir: checkinDir }).init()
+const checkinMail = new CheckinMail(appDatabase, { keyFile: path.join(dataDir, 'checkin-mail.key') })
+registerCheckinMailRoutes(router, checkinMail)
+const checkinService = await new CheckinService({ dataDir: checkinDir, mail: checkinMail }).init()
 const checkinSites = [
     {
         site: { id: 'fnat', name: 'FNAT 内网穿透', url: FNAT_SITE, requiresFingerprint: false, supportsLottery: true, supportsPassword: true, passwordOnly: true, requiresInsecureLogin: true, executionTimeoutMs: 300000 },
@@ -62,7 +66,7 @@ const checkinSites = [
         clientFactory: (config) => new VrwanbaClient(config)
     }
 ]
-const otherCheckinServices = await Promise.all(checkinSites.map((options) => new CheckinService({ dataDir: checkinDir, ...options }).init()))
+const otherCheckinServices = await Promise.all(checkinSites.map((options) => new CheckinService({ dataDir: checkinDir, mail: checkinMail, ...options }).init()))
 registerCheckinRoutes(router, checkinService, otherCheckinServices)
 const readBuildFile = (file) => JSON.parse(fs.readFileSync(new URL(file, import.meta.url), 'utf8'))
 const build = process.env.GAME_REQ_MANAGED_RELEASE === '1' ? readBuildFile('./.release.json') : { id: 'local' }
@@ -445,6 +449,7 @@ websocketServer.on('connection', (ws) => {
 
 /* 开始监听/启动服务（指定3000端口与成功回调） */
 mainServer.listen(Number(process.env.GAME_REQ_PORT || 3000), process.env.GAME_REQ_HOST, () => {
+    checkinMail.start()
     checkinService.start()
     for (const service of otherCheckinServices) service.start()
     console.log(`应用实例，访问地址为 ${useTls ? 'https' : 'http'}://localhost:${mainServer.address().port}`)

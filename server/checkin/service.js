@@ -88,8 +88,9 @@ async function atomicWrite(file, value) {
 }
 
 export class CheckinService {
-    constructor({ dataDir = process.env.CHECKIN_DATA_DIR || DEFAULT_DATA_DIR, clientFactory = (config) => new LaowangClient(config), clock = () => new Date(), site = { id: 'laowang', name: '老王论坛', url: SITE, requiresFingerprint: true, parseCookie: parseCookieHeader } } = {}) {
+    constructor({ dataDir = process.env.CHECKIN_DATA_DIR || DEFAULT_DATA_DIR, clientFactory = (config) => new LaowangClient(config), clock = () => new Date(), mail, site = { id: 'laowang', name: '老王论坛', url: SITE, requiresFingerprint: true, parseCookie: parseCookieHeader } } = {}) {
         this.site = site
+        this.mail = mail
         this.dataDir = site.id === 'laowang' ? dataDir : path.join(dataDir, site.id)
         this.runsDir = path.join(this.dataDir, 'runs')
         this.drawsDir = site.supportsLottery ? path.join(this.dataDir, 'draws') : null
@@ -123,6 +124,7 @@ export class CheckinService {
         } catch (error) {
             if (error.code !== 'ENOENT') throw error
         }
+        await this.recoverMail()
         return this
     }
     persistConfig() {
@@ -328,6 +330,51 @@ export class CheckinService {
             client.close()
         }
     }
+    enqueueMail(record) {
+        if (!this.mail || !record?.mailNotice) return
+        try {
+            this.mail.enqueue(this.site, record)
+        } catch {
+            console.error('[CHECKIN MAIL] 无法将签到结果加入邮件队列')
+        }
+    }
+    async recoverMail() {
+        if (!this.mail) return
+        try {
+            if (this.mail.enabledGeneration === null) return
+            const cutoff = shanghaiDate(new Date(this.clock().getTime() - 7 * 86400000))
+            const files = await fs.readdir(this.runsDir)
+            for (const name of files) {
+                if (!/^[a-f0-9]{20}-\d{4}-\d{2}-\d{2}\.json$/.test(name) || name.slice(21, -5) < cutoff) continue
+                try {
+                    this.enqueueMail(JSON.parse(await fs.readFile(path.join(this.runsDir, name), 'utf8')))
+                } catch {
+                    console.error('[CHECKIN MAIL] 无法读取待恢复的签到结果')
+                }
+            }
+        } catch {
+            console.error('[CHECKIN MAIL] 无法恢复签到邮件')
+        }
+    }
+    async finishRecord(file, record, draw) {
+        if (this.mail && !draw && ['failed', 'unconfirmed'].includes(record.status)) {
+            try {
+                const generation = this.mail.enabledGeneration
+                if (generation !== null) {
+                    const config = this.config
+                    const retry = record.status === 'failed' && config.account === record.account && config.enabled &&
+                        this.credentialsReady(config) && shanghaiDate(this.clock()) === record.date && this.signRetry(config, record.date, record)
+                    const retryAt = retry?.due && !(await lockExists(retry.lock)) ? retry.due.toISOString() : null
+                    // Persist a replay marker with the outcome so a crash before enqueue can be recovered.
+                    record.mailNotice = { generation, retryAt, attemptNumber: record.attemptNumber }
+                }
+            } catch {
+                console.error('[CHECKIN MAIL] 无法准备签到邮件')
+            }
+        }
+        await atomicWrite(file, record)
+        if (!draw) this.enqueueMail(record)
+    }
     async run(source = 'manual', draw = false) {
         const dir = draw ? this.drawsDir : this.runsDir
         if (!dir) throw new CheckinError('CONFIG_INVALID', '此站点不支持免费抽奖')
@@ -355,7 +402,9 @@ export class CheckinService {
             }
             record = { date, account: config.account, source, network: config.proxy ? 'proxy' : 'direct', status: 'running', phase: 'reserved', startedAt: this.clock().toISOString(), checkinPosts: 0, message: `正在检查登录态和${action}状态` }
             if (!draw) {
+                this.enqueueMail(previous)
                 record.attemptId = randomUUID()
+                record.attemptNumber = mayRetrySign ? (previous.attemptNumber ?? (previous.retryCount ?? 0) + 1) + 1 : 1
                 if (this.site.id === 'xsijishe') {
                     record.retryCount = mayRetrySign ? (Number.isSafeInteger(previous?.retryCount) ? previous.retryCount : 0) + 1 : 0
                     record.firstAttemptAt = mayRetrySign ? (previous?.firstAttemptAt || previous?.startedAt || record.startedAt) : record.startedAt
@@ -391,8 +440,8 @@ export class CheckinService {
                 if (client.diagnostics?.length) record.diagnostics = client.diagnostics
             }
             Object.assign(record, result, { phase: 'finished', finishedAt: this.clock().toISOString() })
-            await atomicWrite(file, record)
-            await this.saveSession(client, config)
+            await this.finishRecord(file, record, draw)
+            await this.saveSession(client, config).catch(() => console.error('[CHECKIN] 无法保存站点会话'))
             return { duplicate: false, record }
         } catch (error) {
             if (!record) throw error
@@ -401,7 +450,7 @@ export class CheckinService {
             record.finishedAt = this.clock().toISOString()
             record.code = error instanceof CheckinError ? error.code : 'INTERNAL'
             record.message = error instanceof CheckinError ? error.message : draw && record.checkinPosts ? '抽奖已尝试提交，但未确认结果，请到 FNAT 核对开奖记录' : `${action}服务异常，请查看服务日志`
-            await atomicWrite(file, record)
+            await this.finishRecord(file, record, draw)
             return { duplicate: false, record }
         } finally {
             controller?.abort()

@@ -1,6 +1,7 @@
 <template>
     <main class="sites-page business-panel">
         <header class="page-header">
+            <el-button tag="a" :href="mailHref" :icon="Message">邮件通知</el-button>
             <el-button :icon="Refresh" :loading="loading" @click="loadSites">刷新状态</el-button>
         </header>
         <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
@@ -24,14 +25,15 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { RouterLink } from 'vue-router'
-import { ArrowRight, Refresh } from '@element-plus/icons-vue'
+import { RouterLink, useRouter } from 'vue-router'
+import { ArrowRight, Message, Refresh } from '@element-plus/icons-vue'
 import { adminFetch } from '@/utils/admin-api'
 
 type Site = { id: string; name: string; site: string; enabled: boolean; running: boolean; nextRunAt: string | null }
 const sites = ref<(Site & { hostname: string })[]>([])
 const loading = ref(false)
 const error = ref('')
+const mailHref = useRouter().resolve({ name: 'checkin-mail' }).href
 const formatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const formatNext = (value: string | null) => (value ? formatter.format(new Date(value)) : '未安排')
 async function loadSites() {
@@ -66,6 +68,7 @@ onMounted(() => {
     gap: 10px 16px;
     margin-bottom: 18px;
 }
+.page-header :deep(.el-button + .el-button) { margin-left: 0; }
 .site-list {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));

@@ -37,6 +37,12 @@ const router = createRouter({
             meta: { title: '每日签到' }
         },
         {
+            path: '/checkin/mail',
+            name: 'checkin-mail',
+            component: () => import('@/views/CheckinMail.vue'),
+            meta: { title: '邮件通知', breadcrumbParent: 'checkin' }
+        },
+        {
             path: '/checkin/laowang',
             name: 'checkin-laowang',
             component: () => import('@/views/CheckinConfig.vue'),

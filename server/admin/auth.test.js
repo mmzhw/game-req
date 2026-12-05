@@ -68,6 +68,8 @@ test('first setup, authorization, persistent login, password reset and logout th
     assert.deepEqual(await (await request(base, '/api/auth/status')).json(), { setupRequired: true, username: null })
     assert.equal((await request(base, '/api/items/catalogs')).status, 401)
     assert.equal((await request(base, '/api/checkin/sites')).status, 401)
+    assert.equal((await request(base, '/api/checkin/mail')).status, 401)
+    assert.equal((await request(base, '/api/checkin/mail/test', { body: {} })).status, 401)
     assert.equal((await request(base, '/assets/%67ame-options-fixture.js')).status, 401)
     assert.equal((await request(base, '/uploadServer', { body: {} })).status, 401)
     const credentials = { username, password }
@@ -84,6 +86,14 @@ test('first setup, authorization, persistent login, password reset and logout th
     assert.equal((await request(base, '/api/auth/setup', { body: credentials })).status, 409)
     assert.equal((await request(base, '/restart', { body: {}, cookie, csrf: false })).status, 403)
     assert.equal((await request(base, '/api/update/status', { cookie })).status, 200)
+    const mailRoute = '/api/checkin/mail'
+    const mailConfig = { enabled: false, host: 'smtp.example.com', port: 465, mode: 'tls', username: 'sender@example.com', fromAddress: 'sender@example.com', toAddress: 'recipient@example.com', password: 'test-only-smtp-authorization' }
+    assert.equal((await request(base, mailRoute, { cookie, body: mailConfig, csrf: false })).status, 403)
+    assert.equal((await request(base, mailRoute + '/test', { cookie, body: {}, crossSite: true })).status, 403)
+    assert.equal((await request(base, mailRoute + '/test', { cookie, body: {} })).status, 400)
+    const savedMail = await request(base, mailRoute, { cookie, body: mailConfig })
+    assert.equal(savedMail.status, 200)
+    assert.doesNotMatch(await savedMail.text(), /test-only-smtp-authorization/)
     const socketUrl = base.replace('http:', 'ws:') + '/ws'
     const rejected = new WebSocket(socketUrl, { origin: 'http://foreign.invalid', headers: { Cookie: cookie } })
     await assert.rejects(once(rejected, 'open'), /403/)
@@ -112,6 +122,11 @@ test('first setup, authorization, persistent login, password reset and logout th
     await backend.stop()
     base = await backend.start()
     assert.deepEqual(await (await request(base, '/api/auth/status', { cookie })).json(), { setupRequired: false, username })
+    const mailState = await (await request(base, mailRoute, { cookie })).json()
+    assert.equal(mailState.config.enabled, false)
+    assert.equal(mailState.config.toAddress, mailConfig.toAddress)
+    assert.equal(mailState.config.hasPassword, true)
+    assert.equal(Object.hasOwn(mailState.config, 'secret'), false)
     assert.deepEqual((await (await request(base, gameUrl, { cookie })).json()).list.map(({ _position, ...item }) => item), sample)
     assert.equal((await (await request(base, '/api/items/catalogs', { cookie })).json())[0].source, 'sample.txt')
 

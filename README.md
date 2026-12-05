@@ -9,7 +9,7 @@
 | 游戏控制台 | 管理游戏及请求模板、提交游戏后台请求并查看反馈。仅用于有权限操作的服务。 |
 | 物品目录 | 查询、定位、编辑物品，支持批量导入预览与确认。首次启动会读取内置目录。 |
 | 存档编辑 | 支持《大侠立志传》和《下一站江湖 2》存档；修改前请保留原始存档。 |
-| 每日签到 | 支持老王论坛、FNAT、司机社、万能福利吧、VR魔趣网和 VR玩吧。各站点可独立配置认证、时间与代理，详见 [每日签到](server/checkin/README.md)。 |
+| 每日签到 | 支持老王论坛、FNAT、司机社、万能福利吧、VR魔趣网和 VR玩吧。各站点可独立配置认证、时间与代理；可在后台配置 [签到失败邮件通知](server/checkin/README.md#签到失败邮件通知)。 |
 | 后台维护 | 单管理员初始化、登录与会话管理；Docker 部署另支持网页更新和重启。 |
 
 ## 技术栈与开源组件
@@ -23,7 +23,8 @@
 | 前端工具 | [Lodash](https://lodash.com/) | 存档和游戏请求配置的数据处理。 |
 | 服务端 | [Node.js 24](https://nodejs.org/)、[Koa](https://koajs.com/)、koa-router、koa-body、koa-static、[ws](https://github.com/websockets/ws) | HTTP 中间件、API 路由、JSON 与文件上传、静态资源、WebSocket 执行反馈。 |
 | 网络 | [Axios](https://axios-http.com/)、qs、[https-proxy-agent](https://github.com/TooTallNate/proxy-agents) | 前端 API、游戏和部分签到请求、查询参数序列化、可选代理连接。 |
-| 数据与认证 | [SQLite](https://sqlite.org/)（Node 内置 node:sqlite）、node:crypto | 管理员、会话、游戏与物品数据；管理员密码用 scrypt 和随机盐派生哈希。签到使用独立的文件配置、记录和锁。 |
+| 数据与认证 | [SQLite](https://sqlite.org/)（Node 内置 node:sqlite）、node:crypto | 管理员、会话、游戏、物品与邮件配置及队列；管理员密码用 scrypt 和随机盐派生哈希。签到使用独立的文件配置、记录和锁。 |
+| 邮件通知 | [Nodemailer](https://nodemailer.com/) | 通过管理员配置的 SMTP 发送签到失败与测试邮件；授权码以 AES-256-GCM 加密存储。 |
 | 签到 | [wreq-js](https://github.com/sqdshguy/wreq-js)、[Sharp](https://sharp.pixelplumbing.com/)、[PycURL](https://pycurl.io/)、[PyPasser](https://pypi.org/project/PyPasser/) | 针对不同站点的 HTTP 传输和图像处理；Python 只用于指定路径，不需要常驻浏览器进程。 |
 | 部署与更新 | [Docker](https://www.docker.com/)、[PM2](https://pm2.io/)、[compressing](https://github.com/node-modules/compressing) | 封装运行环境、管理服务进程、生成和解包 ZIP。运行镜像组合 Node Alpine 和 a76yyyy/pycurl 基础镜像。 |
 | 维护 | node:test、ESLint、Prettier | 离线回归测试、代码检查和格式化。 |
@@ -102,7 +103,7 @@ docker run -d --name game-req --restart unless-stopped -p 127.0.0.1:3000:3000 -v
 | --- | --- |
 | `GAME_REQ_HOST`、`GAME_REQ_PORT` | 后端默认监听未指定地址和 3000；node:dev 绑定 127.0.0.1。容器内保持默认端口，外部端口通过端口映射调整。 |
 | `GAME_REQ_STATIC_DIR` | 默认为相对工作目录的 ./dist；从仓库根目录直接启动时指向 server/dist。 |
-| `GAME_REQ_DATA_DIR` | 本地 server/data，容器 /opt/server/data。包含 app.db（管理员与会话）和 items.db（游戏与物品）。 |
+| `GAME_REQ_DATA_DIR` | 本地 server/data，容器 /opt/server/data。包含 app.db（管理员、会话、邮件配置与队列）、items.db（游戏与物品）和配置 SMTP 后生成的 checkin-mail.key。 |
 | `CHECKIN_DATA_DIR` | 默认为业务数据目录下的 checkin/；保存各站点配置、执行记录与锁。 |
 | `GAME_REQ_TLS_DIR`、`GAME_REQ_TRUST_PROXY` | 分别用于生产模式下直接 HTTPS 与可信反代识别。 |
 | `FNAT_PYTHON`、`CHECKIN_PYCURL_PYTHON` | 两种可选签到路径的 Python 解释器。 |
