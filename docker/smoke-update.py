@@ -67,6 +67,9 @@ def smoke(image, packages):
                 authorized=True,
             )
 
+        def steps(job):
+            return [event["step"] for event in job["events"]]
+
         wait_for("/api/update/health", lambda body: body.get("id"))
         assert request("/api/auth/status")["setupRequired"]
         credentials = {"username": "smoke", "password": secrets.token_hex(16)}
@@ -87,12 +90,14 @@ def smoke(image, packages):
 
         result = status(upload("/upload", frontend))
         assert result["phase"] == "success", result
+        assert steps(result) == ["accepted", "uploaded", "validated", "switch", "swapped_dist", "completed"]
         assert docker("exec", name, "pm2", "pid", "server") == pid
         print("PASS: Auth, package type validation, and front-end update without restart", flush=True)
 
         accepted = upload("/uploadServer", release)
         result = status(accepted)
         assert result["phase"] == "success", result
+        assert {"install", "syntax_check", "swapped_runtime", "restart", "health_check", "completed"}.issubset(steps(result))
         assert request("/api/update/health")["id"] == accepted["id"]
         assert docker("exec", name, "pm2", "pid", "server") != pid
         assert request("/api/auth/status", authorized=True) == {"setupRequired": False, "username": "smoke"}
@@ -106,9 +111,21 @@ def smoke(image, packages):
                 broken.writestr(entry, body)
         result = status(upload("/uploadServer", bad.getvalue()))
         assert result["phase"] == "failed", result
+        assert steps(result)[-3:] == ["apply_failed", "rollback", "rolled_back"]
         assert request("/api/update/health")["id"] == accepted["id"]
         assert request("/api/checkin", authorized=True)["config"]["enabled"] is False
         print("PASS: Failed startup restores the previous release; check-in was never enabled", flush=True)
+
+        boot = request("/api/update/health")["bootId"]
+        restart = request("/restart", b"{}", True, "application/json")
+        result = status(restart)
+        assert result["phase"] == "success", result
+        assert request("/api/update/health")["bootId"] != boot
+        assert steps(result) == ["accepted", "restart", "health_check", "completed"]
+        jobs = request("/api/update/jobs", authorized=True)["jobs"]
+        assert len(jobs) == 5 and jobs[0]["id"] == restart["id"], jobs
+        assert any(job["id"] == accepted["id"] and job["phase"] == "success" for job in jobs), jobs
+        print("PASS: Detailed success, failure and restart history persists across restarts", flush=True)
     except BaseException:
         subprocess.run(["docker", "logs", "--tail", "50", name], check=False)
         raise

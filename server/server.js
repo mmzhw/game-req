@@ -33,6 +33,8 @@ import { adminDatabaseFile, dataDir, openDatabase } from './admin/db.js'
 import { migrateAppDatabase } from './admin/migrations.js'
 import { GameSendHistory, registerGameSendHistoryRoutes } from './admin/game-send-history.js'
 import { isUpdateUpload, registerUpdateRoutes } from './update/routes.js'
+import { UpdateHistory } from './update/history.js'
+import { randomUUID } from 'node:crypto'
 
 console.log('process.env.NODE_ENV', process.env.NODE_ENV)
 const isDev = process.env.NODE_ENV === 'dev'
@@ -78,8 +80,8 @@ const checkinSites = [
 const otherCheckinServices = await Promise.all(checkinSites.map((options) => new CheckinService({ dataDir: checkinDir, mail: checkinMail, historyStore: checkinHistory, ...options }).init()))
 registerCheckinRoutes(router, checkinService, otherCheckinServices)
 const readBuildFile = (file) => JSON.parse(fs.readFileSync(new URL(file, import.meta.url), 'utf8'))
-const build = process.env.GAME_REQ_MANAGED_RELEASE === '1' ? readBuildFile('./.release.json') : { id: 'local' }
-registerUpdateRoutes(router, { root: process.cwd(), build })
+const build = { ...(process.env.GAME_REQ_MANAGED_RELEASE === '1' ? readBuildFile('./.release.json') : { id: 'local' }), bootId: randomUUID() }
+await registerUpdateRoutes(router, { root: process.cwd(), build, history: new UpdateHistory(appDatabase, process.cwd()) })
 
 const STATIC_DIST = path.resolve(process.env.GAME_REQ_STATIC_DIR || './dist')
 const ITEMS_DIR = path.resolve(isDev ? './public/items' : path.join(STATIC_DIST, 'items'))

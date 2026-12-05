@@ -38,6 +38,15 @@ const migrations = [
             http_status INTEGER,
             PRIMARY KEY (job_id, position)
         );
+    `],
+    [3, `
+        CREATE TABLE update_jobs (
+            id TEXT PRIMARY KEY NOT NULL,
+            created_at TEXT NOT NULL,
+            phase TEXT NOT NULL,
+            record TEXT NOT NULL
+        );
+        CREATE INDEX update_jobs_history ON update_jobs (created_at DESC, id DESC);
     `]
 ]
 

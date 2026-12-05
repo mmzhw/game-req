@@ -212,6 +212,15 @@ async function logout() {
     text-decoration: underline;
 }
 .workspace-breadcrumb [aria-current] { color: var(--ui-text); font-weight: 650; }
+@media (min-width: 1001px) and (min-height: 520px) {
+    .workspace:has(> .checkin-page) {
+        display: flex;
+        flex-direction: column;
+        height: calc(100vh - var(--ui-header-height));
+        height: calc(100dvh - var(--ui-header-height));
+    }
+    .workspace:has(> .checkin-page) > .workspace-breadcrumb { flex: none; }
+}
 @media (max-width: 780px) {
     .admin-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--ui-header-height) auto 1fr; }
     .admin-header { gap: 10px; }

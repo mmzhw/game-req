@@ -72,6 +72,7 @@ test('first setup, authorization, persistent login, password reset and logout th
     assert.equal((await request(base, '/api/items/catalogs')).status, 401)
     assert.equal((await request(base, '/api/checkin/sites')).status, 401)
     assert.equal((await request(base, '/api/checkin/history')).status, 401)
+    assert.equal((await request(base, '/api/update/jobs')).status, 401)
     assert.equal((await request(base, '/api/games/smoke/send-history')).status, 401)
     assert.equal((await request(base, '/api/checkin/mail')).status, 401)
     assert.equal((await request(base, '/api/checkin/mail/test', { body: {} })).status, 401)
@@ -91,6 +92,7 @@ test('first setup, authorization, persistent login, password reset and logout th
     assert.equal((await request(base, '/api/auth/setup', { body: credentials })).status, 409)
     assert.equal((await request(base, '/restart', { body: {}, cookie, csrf: false })).status, 403)
     assert.equal((await request(base, '/api/update/status', { cookie })).status, 200)
+    assert.deepEqual(await (await request(base, '/api/update/jobs', { cookie })).json(), { page: 1, limit: 10, total: 0, jobs: [] })
     const mailRoute = '/api/checkin/mail'
     const mailConfig = { enabled: false, host: 'smtp.example.com', port: 465, mode: 'tls', username: 'sender@example.com', fromAddress: 'sender@example.com', toAddress: 'recipient@example.com', password: 'test-only-smtp-authorization' }
     assert.equal((await request(base, mailRoute, { cookie, body: mailConfig, csrf: false })).status, 403)

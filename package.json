@@ -1,10 +1,12 @@
 {
     "name": "vite-project",
-    "version": "3.7.2",
+    "version": "3.7.3",
     "private": true,
     "type": "module",
     "packageManager": "pnpm@10.28.0",
-    "engines": { "node": "24.x" },
+    "engines": {
+        "node": "24.x"
+    },
     "scripts": {
         "dev": "vite",
         "node:dev": "cross-env NODE_ENV=dev GAME_REQ_HOST=127.0.0.1 node --watch server/server.js",

@@ -23,7 +23,8 @@ RUN node --input-type=module -e "import fs from 'node:fs'; import sharp from 'sh
 WORKDIR /opt/server
 COPY package.json ./
 COPY docker/launch.js docker/ecosystem.config.cjs ./maintenance/
-COPY server/update/common.js server/update/supervisor.js ./maintenance/update/
+COPY server/admin/db.js server/admin/migrations.js ./maintenance/admin/
+COPY server/update/common.js server/update/history.js server/update/supervisor.js ./maintenance/update/
 COPY server/dist/ ./image/dist/
 RUN ln -s /opt/server/image/runtime runtime && ln -s /opt/server/image/dist dist \
     && mkdir -p uploads data/checkin

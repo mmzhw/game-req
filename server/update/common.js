@@ -21,6 +21,14 @@ export const jobPath = (root, id) => {
     return path.join(root, '.updates', id)
 }
 export const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'))
+export const updateTerminal = (phase) => ['success', 'failed', 'rollback_failed', 'unconfirmed'].includes(phase)
+export function updateStep(state, phase, step, message, at = new Date().toISOString()) {
+    return {
+        ...state, phase, message, updatedAt: at,
+        finishedAt: updateTerminal(phase) ? at : null,
+        events: [...(state.events ?? []), { at, phase, step, message }]
+    }
+}
 export async function writeJson(file, value) {
     await fs.writeFile(file + '.tmp', JSON.stringify(value) + '\n', { mode: 0o600 })
     await fs.rename(file + '.tmp', file)

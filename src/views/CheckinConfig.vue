@@ -1,5 +1,5 @@
 <template>
-    <main class="checkin-page" v-loading="loading">
+    <div class="checkin-page" v-loading="loading">
         <header class="page-header">
             <p>服务端定时执行，配置完成后无需打开浏览器。</p>
             <el-button @click="refresh()" :loading="refreshing">刷新状态</el-button>
@@ -29,7 +29,7 @@
             <el-card shadow="never" class="config-card">
                 <template #header>
                     <div class="card-heading">
-                        <div>
+                        <div class="card-title">
                             <h2>{{ siteName }}</h2>
                             <a :href="signPage" target="_blank" rel="noreferrer">打开站点 ↗</a>
                         </div>
@@ -114,38 +114,46 @@
             </el-card>
 
             <el-card shadow="never" class="record-card">
-                <template #header
-                    ><div class="card-heading">
-                        <h2>执行记录</h2>
+                <template #header>
+                    <div class="card-heading">
+                        <h2 id="checkin-history-title">执行记录</h2>
                         <span class="subtle">北京时间</span>
-                    </div></template
-                >
-                <el-tabs v-if="isFnat" :model-value="historyKind" @tab-change="changeHistoryKind">
+                    </div>
+                </template>
+                <el-tabs v-if="isFnat" class="history-tabs" :model-value="historyKind" @tab-change="changeHistoryKind">
                     <el-tab-pane label="签到" name="sign" />
                     <el-tab-pane label="免费抽奖" name="draw" />
                 </el-tabs>
-                <el-alert v-if="historyError" :title="historyError" type="error" :closable="false" />
-                <el-empty v-else-if="!historyGroups.length" description="暂无执行记录" :image-size="72" />
-                <section v-for="group in historyGroups" :key="group.date" class="history-day">
-                    <h3>{{ group.date }}</h3>
-                    <div v-for="record in group.records" :key="record.attemptId" class="run-record">
-                        <div class="record-heading">
-                            <strong>第 {{ record.attemptNumber }} 次</strong>
-                            <div class="record-actions">
-                                <el-tag :type="statusType(record.status)" size="small">{{ statusLabel(record.status, historyKind === 'draw') }}</el-tag>
-                                <el-button link type="primary" :icon="Tickets" @click="showRequest(record, historyKind === 'draw')">执行详情</el-button>
-                            </div>
-                        </div>
-                        <p class="record-message">{{ record.message }}</p>
-                        <div class="counters" v-if="record.after">
-                            <span class="detail-label">站点回查</span>
-                            <span>{{ counterSummary(record.after, record.before) }}</span>
-                        </div>
-                        <p class="record-meta">{{ sourceLabel(record.source) }} · {{ formatTime(record.startedAt) }} · 提交 {{ record.checkinPosts }} 次<span v-if="record.durationMs != null"> · {{ record.durationMs }} ms</span></p>
-                    </div>
-                </section>
-                <el-pagination v-if="historyTotal > 10" class="history-pages" small layout="prev, pager, next" :pager-count="5"
-                    :total="historyTotal" :page-size="10" :current-page="historyPage" @update:current-page="changeHistoryPage" />
+                <div ref="historyViewport" class="history-scroll" role="region" aria-labelledby="checkin-history-title" :tabindex="historyRecords.length && !historyError ? 0 : undefined">
+                    <el-alert v-if="historyError" class="history-error" :title="historyError" type="error" :closable="false" show-icon />
+                    <el-empty v-else-if="!historyRecords.length" description="暂无执行记录" :image-size="72" />
+                    <table v-else class="history-table" aria-labelledby="checkin-history-title">
+                        <colgroup><col class="time-col" /><col class="status-col" /><col /><col class="action-col" /></colgroup>
+                        <thead>
+                            <tr><th scope="col">执行时间</th><th scope="col">状态</th><th scope="col">执行摘要</th><th scope="col">操作</th></tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="record in historyRecords" :key="record.attemptId">
+                                <td>
+                                    <time class="history-time" :datetime="record.startedAt">
+                                        {{ record.date }}<small>{{ historyClock.format(new Date(record.startedAt)) }}</small>
+                                    </time>
+                                </td>
+                                <td><el-tag :type="statusType(record.status)" size="small">{{ historyKind === 'draw' && record.status === 'skipped' ? '次数已用完' : statusLabel(record.status, historyKind === 'draw') }}</el-tag></td>
+                                <td>
+                                    <span class="history-message" :title="record.message">{{ record.message || '—' }}</span>
+                                    <small class="history-meta">{{ sourceLabel(record.source) }} · 第 {{ record.attemptNumber }} 次</small>
+                                </td>
+                                <td><el-button class="history-details" link type="primary" :icon="Tickets" @click="showRequest(record, historyKind === 'draw')">详情</el-button></td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div v-if="!historyError && historyTotal" class="history-toolbar">
+                    <span class="subtle">共 {{ historyTotal }} 条</span>
+                    <el-pagination v-if="historyTotal > historyPageSize" small layout="prev, pager, next" :pager-count="5"
+                        :total="historyTotal" :page-size="historyPageSize" :current-page="historyPage" @update:current-page="changeHistoryPage" />
+                </div>
             </el-card>
         </div>
 
@@ -160,7 +168,7 @@
             </template>
         </ScrollDialog>
 
-        <ScrollDialog v-model="requestDialog" title="平台请求" width="min(672px, 94vw)">
+        <ScrollDialog v-model="requestDialog" title="执行详情" width="min(672px, 94vw)">
             <template v-if="selectedRecord">
                 <p class="request-summary">{{ selectedRecord.date }} · {{ sourceLabel(selectedRecord.source) }} · {{ statusLabel(selectedRecord.status, selectedAction === '抽奖') }}</p>
                 <div class="request-details">
@@ -188,7 +196,7 @@
             </ol>
             <template #footer><el-button type="primary" @click="helperDialog = false">知道了</el-button></template>
         </ScrollDialog>
-    </main>
+    </div>
 </template>
 
 <script setup lang="ts">
@@ -249,28 +257,23 @@ const diagnosticCopyInput = ref<HTMLTextAreaElement | null>(null)
 const localOrigin = window.location.origin
 const form = reactive({ enabled: false, lotteryEnabled: false, time: '08:00', scheduleMode: 'fixed' as ScheduleMode, randomStart: '08:00', randomEnd: '10:00', account: '', cookie: '', password: '', allowInsecureLogin: false, proxy: '', fingerprint: '' })
 const shanghaiDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
+const historyClock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
 const latest = computed(() => state.value?.records.find((record) => record.date === shanghaiDay.format(new Date(state.value!.runtime.serverTime))))
 const historyKind = ref<'sign' | 'draw'>('sign')
+const historyPageSize = 10
 const historyPage = ref(1)
 const historyTotal = ref(0)
 const historyRecords = ref<RunRecord[]>([])
 const historyError = ref('')
+const historyViewport = ref<HTMLDivElement | null>(null)
 let historyRequest = 0
-const historyGroups = computed(() => {
-    const groups = new Map<string, RunRecord[]>()
-    for (const record of historyRecords.value) {
-        if (!groups.has(record.date)) groups.set(record.date, [])
-        groups.get(record.date)!.push(record)
-    }
-    return Array.from(groups, ([date, records]) => ({ date, records }))
-})
 const diagnosticSections = computed(() => {
     const record = selectedRecord.value
     if (!record) return []
     const sections = [
         {
             title: '执行摘要',
-            text: ['开始：' + formatTime(record.startedAt), '结束：' + formatTime(record.finishedAt), record.network && '网络：' + (record.network === 'proxy' ? '代理' : '直连'), selectedAction.value + '提交：' + record.checkinPosts + ' 次', record.code && '错误码：' + record.code, record.message].filter(Boolean).join('\n')
+            text: ['开始：' + formatTime(record.startedAt), '结束：' + formatTime(record.finishedAt), '尝试：第 ' + record.attemptNumber + ' 次', record.durationMs != null && '耗时：' + record.durationMs + ' ms', record.network && '网络：' + (record.network === 'proxy' ? '代理' : '直连'), selectedAction.value + '提交：' + record.checkinPosts + ' 次', record.code && '错误码：' + record.code, record.message].filter(Boolean).join('\n')
         }
     ]
     if (record.diagnostics?.length) sections.push({ title: '执行过程（北京时间）', text: record.diagnostics.map(formatStep).join('\n') })
@@ -305,10 +308,10 @@ function statusLabel(status: string, draw = false) {
 async function loadHistory() {
     const request = ++historyRequest
     try {
-        const value = await api(`/history?kind=${historyKind.value}&page=${historyPage.value}`) as { total: number; records: RunRecord[] }
+        const value = await api(`/history?kind=${historyKind.value}&page=${historyPage.value}&size=${historyPageSize}`) as { total: number; records: RunRecord[] }
         if (request !== historyRequest) return
         historyTotal.value = value.total
-        const lastPage = Math.max(1, Math.ceil(value.total / 10))
+        const lastPage = Math.max(1, Math.ceil(value.total / historyPageSize))
         if (historyPage.value > lastPage) return changeHistoryPage(lastPage)
         historyRecords.value = value.records
         historyError.value = ''
@@ -318,6 +321,7 @@ async function loadHistory() {
 }
 function changeHistoryPage(page: number) {
     historyPage.value = page
+    if (historyViewport.value) historyViewport.value.scrollTop = 0
     void loadHistory()
 }
 function changeHistoryKind(kind: string | number) {
@@ -510,6 +514,7 @@ function receiveCookie(event: MessageEvent) {
 }
 watch(provider, async () => {
     historyRequest++
+    if (historyViewport.value) historyViewport.value.scrollTop = 0
     historyKind.value = 'sign'
     historyPage.value = 1
     historyTotal.value = 0
@@ -537,8 +542,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="scss">
-.history-day h3 { font-size: 13px; margin: 16px 0 4px; color: var(--el-text-color-secondary); }
-.history-pages { margin-top: 16px; justify-content: flex-end; }
 .checkin-page {
     min-width: 0;
     color: var(--ui-text);
@@ -547,11 +550,10 @@ onUnmounted(() => {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
-    align-items: flex-end;
+    align-items: center;
     gap: 10px 16px;
-    margin-bottom: 18px;
+    margin-bottom: 12px;
     p {
-        margin: 5px 0 0;
         color: var(--ui-muted);
         font-size: 14px;
     }
@@ -562,7 +564,7 @@ onUnmounted(() => {
 .overview {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    margin-bottom: 16px;
+    margin-bottom: 12px;
     background: var(--ui-surface);
     border: 1px solid var(--ui-border);
     border-radius: var(--ui-radius);
@@ -572,7 +574,7 @@ onUnmounted(() => {
     flex-direction: column;
     gap: 5px;
     min-width: 0;
-    padding: 14px 16px;
+    padding: 10px 16px;
     overflow-wrap: anywhere;
     & + & {
         border-left: 1px solid var(--ui-border);
@@ -605,9 +607,8 @@ onUnmounted(() => {
 }
 .page-columns {
     display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
     gap: 16px;
-    align-items: start;
 }
 .config-card,
 .record-card {
@@ -616,6 +617,9 @@ onUnmounted(() => {
     --el-card-border-radius: var(--ui-radius);
     --el-card-padding: 16px;
     --el-card-bg-color: var(--ui-surface);
+    > :deep(.el-card__header) {
+        padding-block: 11px;
+    }
 }
 h2 {
     margin: 0;
@@ -628,6 +632,7 @@ h2 {
     flex-wrap: wrap;
     justify-content: space-between;
     gap: 8px 12px;
+    min-height: 30px;
     a {
         color: var(--ui-accent);
         font-size: 13px;
@@ -637,6 +642,15 @@ h2 {
             text-decoration: underline;
         }
     }
+}
+.card-title {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+}
+.config-card :deep(.el-form-item) {
+    margin-bottom: 14px;
 }
 .form-row {
     display: grid;
@@ -712,60 +726,82 @@ h2 {
         white-space: normal;
     }
 }
-.run-record {
-    padding: 14px 0;
+.record-card > :deep(.el-card__body) {
+    padding: 0;
+}
+.history-tabs {
+    padding-inline: var(--el-card-padding);
     border-bottom: 1px solid var(--ui-border);
-    &:first-child {
-        padding-top: 0;
-    }
-    &:last-child {
-        border-bottom: 0;
-        padding-bottom: 0;
-    }
+    :deep(.el-tabs__header) { margin: 0; }
+    :deep(.el-tabs__nav-wrap::after) { display: none; }
 }
-.record-heading {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 6px 10px;
-    strong {
+.history-scroll {
+    max-height: min(55vh, 440px);
+    max-height: min(55dvh, 440px);
+    overflow: auto;
+    scrollbar-gutter: stable;
+    &:focus-visible { outline-offset: -2px; }
+}
+.history-error {
+    margin: 12px;
+    width: auto;
+}
+.history-table {
+    width: 100%;
+    table-layout: fixed;
+    border-spacing: 0;
+    font-size: 13px;
+    line-height: 1.45;
+    .time-col { width: 104px; }
+    .status-col { width: 96px; }
+    .action-col { width: 70px; }
+    th, td {
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--ui-border);
+        text-align: left;
+        vertical-align: middle;
+    }
+    th {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        background: var(--ui-subtle);
+        color: var(--ui-muted);
+        font-size: 12px;
         font-weight: 650;
-        font-variant-numeric: tabular-nums;
     }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:nth-child(even) { background: var(--ui-subtle); }
+    tbody tr:hover, tbody tr:focus-within { background: var(--ui-accent-soft); }
 }
-.record-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 10px;
+.history-time {
+    white-space: nowrap;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
 }
-.record-message {
-    margin: 8px 0;
-    font-size: 14px;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-}
-.record-meta {
-    margin: 8px 0 0;
+.history-time small,
+.history-meta {
+    display: block;
+    margin-top: 2px;
     color: var(--ui-muted);
     font-size: 12px;
-    line-height: 1.5;
-    overflow-wrap: anywhere;
+    font-weight: 400;
 }
-.counters {
+.history-message {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.history-toolbar {
     display: flex;
+    justify-content: space-between;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 4px 12px;
-    font-size: 13px;
-    color: var(--ui-muted);
-    b {
-        color: var(--ui-text);
-        font-weight: 650;
-    }
-}
-.detail-label {
-    flex-shrink: 0;
+    gap: 6px;
+    padding: 8px var(--el-card-padding);
+    border-top: 1px solid var(--ui-border);
+    .el-pagination { margin-left: auto; }
 }
 .request-summary {
     margin: 0 0 12px;
@@ -801,7 +837,7 @@ h2 {
     pointer-events: none;
 }
 footer {
-    margin-top: 16px;
+    margin-top: 10px;
     font-size: 12px;
     color: var(--ui-muted);
     display: flex;
@@ -832,6 +868,39 @@ footer {
         grid-template-columns: minmax(0, 1fr);
     }
 }
+@media (min-width: 1001px) and (min-height: 520px) {
+    .checkin-page {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+    }
+    .page-header, .page-alert, .overview, footer { flex: none; }
+    .page-columns {
+        flex: 1;
+        min-height: 0;
+        grid-template-rows: minmax(0, 1fr);
+    }
+    .config-card, .record-card {
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        > :deep(.el-card__header) { flex: none; }
+        > :deep(.el-card__body) { flex: 1; min-height: 0; }
+    }
+    .config-card > :deep(.el-card__body) { overflow: auto; }
+    .record-card > :deep(.el-card__body) {
+        display: flex;
+        flex-direction: column;
+    }
+    .history-tabs, .history-toolbar { flex: none; }
+    .history-scroll {
+        flex: 1;
+        min-height: 0;
+        max-height: none;
+        overscroll-behavior: contain;
+    }
+}
 @media (max-width: 600px) {
     .overview,
     .form-row {
@@ -851,5 +920,15 @@ footer {
     .record-card {
         --el-card-padding: 12px;
     }
+    .history-table {
+        .time-col { width: 81px; }
+        .status-col { width: 72px; }
+        .action-col { width: 48px; }
+        th, td { padding: 7px 4px; }
+        th:first-child, td:first-child { padding-left: 8px; }
+        :deep(.el-tag) { padding-inline: 3px; }
+    }
+    .history-details :deep(.el-icon) { display: none; }
+    .history-meta { overflow-wrap: anywhere; }
 }
 </style>

@@ -12,7 +12,7 @@ test('additive log migrations preserve an existing database and can run repeated
     const applied = db.prepare('SELECT * FROM app_schema_migrations ORDER BY version').all()
     migrateAppDatabase(db)
     assert.deepEqual(db.prepare('SELECT * FROM app_schema_migrations ORDER BY version').all(), applied)
-    assert.deepEqual(applied.map((row) => row.version), [1, 2])
+    assert.deepEqual(applied.map((row) => row.version), [1, 2, 3])
     assert.equal(db.prepare('SELECT username FROM admin').get().username, 'existing-admin')
 })
 

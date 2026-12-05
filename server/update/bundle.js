@@ -7,6 +7,7 @@ import { readJson, writeJson } from './common.js'
 
 const VERSION = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/
 const MAX_EXPANDED_BYTES = 96 * 1024 * 1024
+const invalidBundle = (message) => Object.assign(new Error(message), { status: 400, expose: true })
 
 function validEntry(name, kind, directory) {
     const parts = name.replace(/\/$/, '').split('/')
@@ -36,7 +37,7 @@ export async function stageBundle(zip, directory, kind, id) {
             const key = name.replace(/\/$/, '').toLowerCase()
             if ((fileMode !== 0o100000 && !(directory && fileMode === 0o040000)) || !validEntry(name, kind, directory) || entries.has(key) || entries.size >= 3500 || !Number.isSafeInteger(size) || (bytes += size) > MAX_EXPANDED_BYTES) {
                 stream.destroy()
-                reject(new Error('更新包包含不允许的文件、重复路径或超出大小限制'))
+                reject(invalidBundle('更新包包含不允许的文件、重复路径或超出解包大小限制'))
                 return
             }
             entries.add(key)
@@ -48,14 +49,14 @@ export async function stageBundle(zip, directory, kind, id) {
         })
     })
     const manifest = await readJson(path.join(staging, 'release.json')).catch(() => null)
-    if (!manifest || manifest.schema !== 1 || manifest.kind !== kind || !VERSION.test(manifest.version) || !entries.has('dist/index.html')) throw new Error('更新包类型或清单不正确，请使用对应入口和新版构建包')
+    if (!manifest || manifest.schema !== 1 || manifest.kind !== kind || typeof manifest.version !== 'string' || !VERSION.test(manifest.version) || !entries.has('dist/index.html')) throw invalidBundle('更新包类型或清单不正确，请使用对应入口和新版构建包')
     if (kind === 'server') {
         for (const file of ['server.js', 'package.json', 'pnpm-lock.yaml']) {
-            if (!entries.has('runtime/' + file)) throw new Error('服务端包缺少运行文件或依赖锁文件')
+            if (!entries.has('runtime/' + file)) throw invalidBundle('服务端包缺少运行文件或依赖锁文件')
         }
         const runtime = path.join(staging, 'runtime')
-        const pkg = await readJson(path.join(runtime, 'package.json'))
-        if (pkg.type !== 'module' || pkg.version !== manifest.version || pkg.pnpm || pkg.packageManager || pkg.workspaces) throw new Error('服务端包的依赖清单不符合要求')
+        const pkg = await readJson(path.join(runtime, 'package.json')).catch(() => null)
+        if (!pkg || pkg.type !== 'module' || pkg.version !== manifest.version || pkg.pnpm || pkg.packageManager || pkg.workspaces) throw invalidBundle('服务端包的依赖清单不符合要求')
         await writeJson(path.join(runtime, '.release.json'), { id, version: manifest.version })
     }
     return { kind, version: manifest.version }

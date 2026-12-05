@@ -24,28 +24,28 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { Box, FolderOpened, RefreshRight, Upload } from '@element-plus/icons-vue'
 import axios from 'axios'
 import ScrollDialog from './ScrollDialog.vue'
+import { updateKinds, updateTerminal, type UpdateJob, type UpdateKind } from '@/types/update'
 
-type Kind = 'frontend' | 'server' | 'restart'
-type Job = { id: string; phase: string; message: string }
-const emit = defineEmits<{ (event: 'uploadSuccess' | 'uploadError', message: string): void }>()
+const emit = defineEmits<{ changed: [] }>()
 const version = __Admin_VERSION__
 const visible = ref(false)
 const busy = ref(false)
 const checking = ref(false)
 const configured = ref(false)
 let statusCheck = 0
-const kind = ref<Kind>('frontend')
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
+const kind = ref<UpdateKind>('frontend')
 const file = ref<File | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
-const job = ref<Job | null>(null)
+const job = ref<UpdateJob | null>(null)
 const message = ref('')
-const resultType = ref<'info' | 'success' | 'error'>('info')
-const title = computed(() => ({ frontend: '前端更新', server: '服务端更新', restart: '重启服务' })[kind.value])
-const terminal = new Set(['success', 'failed', 'rollback_failed'])
+const resultType = ref<'info' | 'success' | 'error' | 'warning'>('info')
+const title = computed(() => updateKinds[kind.value])
 
 function clear() {
     statusCheck++
@@ -57,7 +57,7 @@ function clear() {
     message.value = ''
     resultType.value = 'info'
 }
-async function open(value: Kind) {
+async function open(value: UpdateKind) {
     clear()
     kind.value = value
     visible.value = true
@@ -100,37 +100,29 @@ async function submit() {
         if (file.value) data.append('file', file.value)
         const route = { frontend: '/upload', server: '/uploadServer', restart: '/restart' }[kind.value]
         const response = await axios.post(route, kind.value === 'restart' ? {} : data, { timeout: 120000 })
-        if (kind.value === 'restart') {
-            message.value = response.data.message
-            resultType.value = 'success'
-            emit('uploadSuccess', message.value)
-            return
-        }
         if (!/^[a-f0-9]{32}$/.test(response.data?.id || '')) throw new Error('missing job id')
         job.value = response.data
         message.value = response.data.message
+        emit('changed')
         const deadline = Date.now() + 380000
-        while (Date.now() < deadline) {
+        while (!disposed && !updateTerminal(job.value!.phase) && Date.now() < deadline) {
             await new Promise((resolve) => setTimeout(resolve, 1800))
-            const status = await axios.get<Job>('/api/update/jobs/' + response.data.id, { timeout: 4000 }).catch(() => null)
+            if (disposed) return
+            const status = await axios.get<UpdateJob>('/api/update/jobs/' + response.data.id, { timeout: 4000 }).catch(() => null)
             if (!status) continue
             job.value = status.data
             message.value = status.data.message
-            if (!terminal.has(status.data.phase)) continue
-            const success = status.data.phase === 'success'
-            resultType.value = success ? 'success' : 'error'
-            emit(success ? 'uploadSuccess' : 'uploadError', title.value + '：' + message.value)
-            return
         }
-        message.value = '暂未确认更新结果，请查看容器日志，不要重复上传。更新编号：' + response.data.id
-        resultType.value = 'error'
-        emit('uploadError', message.value)
+        if (disposed) return
+        const phase = job.value!.phase
+        resultType.value = phase === 'success' ? 'success' : phase === 'failed' || phase === 'rollback_failed' ? 'error' : 'warning'
+        if (!updateTerminal(phase)) message.value = '暂未确认操作结果，请查看更新日志，不要重复提交。编号：' + response.data.id
     } catch (error) {
         message.value = statusMessage(error)
         resultType.value = 'error'
-        emit('uploadError', title.value + '：' + message.value)
     } finally {
         busy.value = false
+        if (!disposed) emit('changed')
     }
 }
 </script>
