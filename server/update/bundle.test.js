@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises'
 import test from 'node:test'
 import compressing from 'compressing'
 import { stageBundle } from './bundle.js'
+import { packageUpdates } from '../zip.js'
 import { isAuthorized, jobPath, readJson, tokenConfigured, updateAuthorization } from './common.js'
 
 const id = 'f'.repeat(32)
@@ -43,6 +44,24 @@ test('server bundle stages separating runtime, modules and lockfile from static 
     assert.deepEqual(await readJson(path.join(directory, 'next/runtime/.release.json')), { id, version })
     assert.equal(await fs.readFile(path.join(directory, 'next/runtime/checkin/service.js'), 'utf8'), 'export {}')
     assert.equal(await fs.readFile(path.join(directory, 'next/runtime/checkin/geetest_solver.py'), 'utf8'), 'print("ok")')
+})
+
+test('real packager creates both accepted ZIPs without changing the repository manifest or lock', async (t) => {
+    const { directory } = await fixture(t, [page])
+    const declared = { type: 'module', version, packageManager: 'pnpm@10.28.0', dependencies: { koa: '3.0.3' } }
+    await fs.mkdir(path.join(directory, 'server/dist'), { recursive: true })
+    for (const [file, data] of [['package.json', JSON.stringify(declared)], ['pnpm-lock.yaml', runtime[2][1]], ['server/dist/index.html', page[1]], ['server/server.js', runtime[0][1]]]) {
+        await fs.writeFile(path.join(directory, file), data)
+    }
+    await packageUpdates(directory)
+    for (const [kind, file] of [['frontend', 'dist.zip'], ['server', 'release.zip']]) {
+        assert.deepEqual(await stageBundle(path.join(directory, 'server', file), path.join(directory, kind), kind, id), { kind, version })
+    }
+    const pkg = await readJson(path.join(directory, 'server/next/runtime/package.json'))
+    assert.equal(Object.hasOwn(pkg, 'packageManager'), false)
+    assert.deepEqual(pkg.dependencies, declared.dependencies)
+    assert.deepEqual(await readJson(path.join(directory, 'package.json')), declared)
+    assert.equal(await fs.readFile(path.join(directory, 'server/next/runtime/pnpm-lock.yaml'), 'utf8'), runtime[2][1])
 })
 
 test('front-end entry rejects server payload and service entry rejects an incomplete package', async (t) => {

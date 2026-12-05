@@ -69,8 +69,9 @@
                     v-for="(operation, oIndex) in GAME_OPTIONS.OPERATION"
                     :key="oIndex"
                     type="primary"
-                    :disabled="operation.REQUIRES_ITEMS && !selectedItems.length"
-                    @click="operationSend(operation)"
+                    :disabled="submitting || (operation.REQUIRES_ITEMS && !selectedItems.length)"
+                    :loading="submitting && activeOperation === oIndex"
+                    @click="operationSend(operation, oIndex)"
                 >{{ operation.NAME }}</el-button>
                 <el-button @click="selectedItems = []">清空选择</el-button>
             </div>
@@ -79,14 +80,17 @@
 </template>
 
 <script lang="ts" setup>
-import { defineEmits, reactive, ref, watch } from 'vue'
+import { reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import CheckboxPagination from '../components/Checkbox-Pagination.vue'
 import axios from 'axios'
 import { adminRequest } from '@/utils/admin-api'
 import { buildGameOptions, type GameRecord } from '@/utils/game-templates'
 import _ from 'lodash'
 
-const emit = defineEmits(['addLogs'])
+const emit = defineEmits<{ submitted: [jobId: string] }>()
+const submitting = ref(false)
+const activeOperation = ref(-1)
 
 const reqPre = ''
 
@@ -251,7 +255,8 @@ const getBatchName = (items: SelectedItemNumber[]) => {
     return items.length > 1 ? `${firstName} 等${items.length}件` : firstName
 }
 
-const operationSend = async (operation: any) => {
+const operationSend = async (operation: any, operationIndex: number) => {
+    if (submitting.value) return
     const realTimeAccount = String(baseForm.find((j: any) => j.key === 'account')?.value || '')
         .split(',')
         .map((account: string) => account.trim())
@@ -263,6 +268,7 @@ const operationSend = async (operation: any) => {
     const maxItemCount = Number(operation.MAX_ITEM_COUNT) || 0
     const requestMeta = {
         game: props.routeType,
+        operationIndex,
         realReqUrl: operation.URL,
         realReqMethod: operation.TYPE,
         headers: operation.HEADERS,
@@ -314,42 +320,19 @@ const operationSend = async (operation: any) => {
             })
         }
     })
-    await axios({ method: 'post', url: reqPre + '/api', data: { reqData: reqData, repeatTime: repeatTime.value, intervalTime: intervalTime.value } })
+    if (!reqData.length) return ElMessage.warning('请输入发送账号')
+    submitting.value = true
+    activeOperation.value = operationIndex
+    try {
+        const result = await adminRequest<{ jobId: string }>('/api', { reqData, repeatTime: repeatTime.value, intervalTime: intervalTime.value })
+        emit('submitted', result.jobId)
+        ElMessage.success('发送批次已受理')
+    } catch (error) {
+        ElMessage.error(`${(error as Error).message}，请先核对发送历史再重试`)
+    } finally {
+        submitting.value = false
+    }
 }
-// const getGoods = async (operation: any) => {
-//     for (let i = 0; i < selectedItems.value.length; i++) {
-//         await getGoodFromLocal(selectedItems.value[i]) //前台发送
-//         if (intervalTime.value) {
-//             await sleep(Number(intervalTime.value))
-//         }
-//     }
-// }
-// const getGoodFromLocal = async (i: ItemsSingle) => {
-//     let realTimeAccount = baseForm.find((j: any) => j.key === 'account')?.value
-//     realTimeAccount = realTimeAccount.split(',')
-//     for (let z = 0; z < realTimeAccount.length; z++) {
-//         let realTimeNumber = baseForm.find((j: any) => j.key === 'number')?.value
-//         let formDataJson = GAME_OPTIONS.value.ORIGIN_REQ_FORM_DATA(i, realTimeAccount[z], realTimeNumber)
-//
-//         let formData = new FormData()
-//         Object.keys(formDataJson).forEach((key) => {
-//             formData.append(key, formDataJson[key])
-//         })
-//         try {
-//             let response = await axios.post(GAME_OPTIONS.value.ORIGIN_REQ_URL, formData, {
-//                 headers: {
-//                     'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
-//                 }
-//             })
-//             emit('addLogs', `${realTimeAccount[z]} ${i.name} ${response.data?.data || response.data}`)
-//         } catch (err) {
-//             emit('addLogs', `${realTimeAccount[z]} ${i.name} 发送失败`)
-//         }
-//         if (intervalTime.value) {
-//             await sleep(Number(intervalTime.value))
-//         }
-//     }
-// }
 
 watch(
     () => props.routeType,

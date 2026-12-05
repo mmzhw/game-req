@@ -37,6 +37,7 @@ docker push "$REPOSITORY:$VERSION"
 ## 部署、更新和回滚
 
 - 运行示例见 [项目 README](../README.md#docker-部署)。把 `/opt/server/data` 挂到持久化存储；换容器前先停机备份，并保留上一版镜像的标签或摘要。
-- 只改页面时上传 `dist.zip`；改 Node 服务时上传 `release.zip`。容器需能安装新版生产依赖。更新进程切换文件后检查主服务，失败时尝试自动回退；不会修改镜像或替换数据卷。
-- Dockerfile、PM2 配置、更新进程或 Python 依赖变更时，应构建并替换镜像。可通过 `docker logs --tail 100 game-req` 和后台查看状态。重建容器会丢弃容器内的 ZIP 更新，数据卷保留；数据回退需使用相容版本或独立备份。
+- 单改页面且不需要新 API 时上传 `dist.zip`；改 Node 服务或新增 SQLite 表时上传 `release.zip`。服务端 ZIP 的运行清单不带仓库的 `packageManager` 字段，容器用其内置 pnpm 按生产锁文件安装依赖。主服务启动时事务化执行未应用的编号迁移，本次新增三张历史表不需要更换镜像。
+- 更新进程切换程序文件后检查主服务，失败时尝试自动回退程序；不会修改镜像、替换数据卷或回退数据库迁移。发布前先备份，优先使用兼容旧程序的增量迁移。
+- Dockerfile、Node/Python 运行时、系统或 Python 依赖、PM2 配置、容器启动器或更新进程变更时，应构建并替换镜像。可通过 `docker logs --tail 100 game-req` 和后台查看状态。重建容器会丢弃容器内的 ZIP 更新，数据卷保留；数据回退需使用相容版本或独立备份。
 - 反向代理需要支持 WebSocket，并为 ZIP 上传保留足够请求体上限（应用允许最大 32 MiB 的单个 ZIP，另需容纳 multipart 开销）。直接由应用处理 TLS 时，只读挂载证书目录，不将证书打入镜像。

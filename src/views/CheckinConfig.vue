@@ -19,9 +19,9 @@
                 <small>{{ state.runtime.nextIsRetry ? '上次未提交，在整点重试' : state.runtime.nextRunAt ? '由后台服务自动触发' : '保存配置并开启后开始计时' }}</small>
             </div>
             <div class="summary-item">
-                <span class="summary-label">最近结果</span>
-                <strong>{{ latest ? statusLabel(latest.status) : '暂无记录' }}</strong>
-                <small>{{ latest ? formatTime(latest.finishedAt || latest.startedAt) : '执行后将在这里显示' }}</small>
+                <span class="summary-label">今日签到结果</span>
+                <strong>{{ latest ? statusLabel(latest.status) : '今日暂无记录' }}</strong>
+                <small>{{ latest ? formatTime(latest.finishedAt || latest.startedAt) : '北京时间' }}</small>
             </div>
         </section>
 
@@ -117,44 +117,35 @@
                 <template #header
                     ><div class="card-heading">
                         <h2>执行记录</h2>
-                        <span class="subtle">最近 30 次</span>
+                        <span class="subtle">北京时间</span>
                     </div></template
                 >
-                <el-empty v-if="!state?.records.length" description="暂无执行记录" :image-size="72" />
-                <div v-for="record in state?.records" :key="record.date + record.account" class="run-record">
-                    <div class="record-heading">
-                        <strong>{{ record.date }}</strong>
-                        <div class="record-actions">
-                            <el-tag :type="statusType(record.status)" size="small">{{ statusLabel(record.status) }}</el-tag>
-                            <el-button link type="primary" :icon="Tickets" @click="showRequest(record)">平台请求</el-button>
-                        </div>
-                    </div>
-                    <p class="record-message">{{ record.message }}</p>
-                    <div class="counters" v-if="record.after">
-                        <span class="detail-label">站点回查</span>
-                        <span>{{ counterSummary(record.after, record.before) }}</span>
-                    </div>
-                    <p class="record-meta">{{ sourceLabel(record.source) }} · {{ formatTime(record.finishedAt || record.startedAt) }} · 签到提交 {{ record.checkinPosts }} 次</p>
-                </div>
-                <template v-if="isFnat && state?.lottery">
-                    <el-divider />
-                    <div class="card-heading">
-                        <h2>免费抽奖记录</h2>
-                        <span class="subtle">最近 30 次</span>
-                    </div>
-                    <el-empty v-if="!state.lottery.records.length" description="暂无抽奖记录" :image-size="72" />
-                    <div v-for="record in state.lottery.records" :key="record.date + record.account" class="run-record">
+                <el-tabs v-if="isFnat" :model-value="historyKind" @tab-change="changeHistoryKind">
+                    <el-tab-pane label="签到" name="sign" />
+                    <el-tab-pane label="免费抽奖" name="draw" />
+                </el-tabs>
+                <el-alert v-if="historyError" :title="historyError" type="error" :closable="false" />
+                <el-empty v-else-if="!historyGroups.length" description="暂无执行记录" :image-size="72" />
+                <section v-for="group in historyGroups" :key="group.date" class="history-day">
+                    <h3>{{ group.date }}</h3>
+                    <div v-for="record in group.records" :key="record.attemptId" class="run-record">
                         <div class="record-heading">
-                            <strong>{{ record.date }}</strong>
+                            <strong>第 {{ record.attemptNumber }} 次</strong>
                             <div class="record-actions">
-                                <el-tag :type="statusType(record.status)" size="small">{{ statusLabel(record.status) }}</el-tag>
-                                <el-button link type="primary" :icon="Tickets" @click="showRequest(record, true)">平台请求</el-button>
+                                <el-tag :type="statusType(record.status)" size="small">{{ statusLabel(record.status, historyKind === 'draw') }}</el-tag>
+                                <el-button link type="primary" :icon="Tickets" @click="showRequest(record, historyKind === 'draw')">执行详情</el-button>
                             </div>
                         </div>
                         <p class="record-message">{{ record.message }}</p>
-                        <p class="record-meta">{{ sourceLabel(record.source) }} · {{ formatTime(record.finishedAt || record.startedAt) }} · 抽奖提交 {{ record.checkinPosts }} 次</p>
+                        <div class="counters" v-if="record.after">
+                            <span class="detail-label">站点回查</span>
+                            <span>{{ counterSummary(record.after, record.before) }}</span>
+                        </div>
+                        <p class="record-meta">{{ sourceLabel(record.source) }} · {{ formatTime(record.startedAt) }} · 提交 {{ record.checkinPosts }} 次<span v-if="record.durationMs != null"> · {{ record.durationMs }} ms</span></p>
                     </div>
-                </template>
+                </section>
+                <el-pagination v-if="historyTotal > 10" class="history-pages" small layout="prev, pager, next" :pager-count="5"
+                    :total="historyTotal" :page-size="10" :current-page="historyPage" @update:current-page="changeHistoryPage" />
             </el-card>
         </div>
 
@@ -171,7 +162,7 @@
 
         <ScrollDialog v-model="requestDialog" title="平台请求" width="min(672px, 94vw)">
             <template v-if="selectedRecord">
-                <p class="request-summary">{{ selectedRecord.date }} · {{ sourceLabel(selectedRecord.source) }} · {{ statusLabel(selectedRecord.status) }}</p>
+                <p class="request-summary">{{ selectedRecord.date }} · {{ sourceLabel(selectedRecord.source) }} · {{ statusLabel(selectedRecord.status, selectedAction === '抽奖') }}</p>
                 <div class="request-details">
                     <section v-for="section in diagnosticSections" :key="section.title">
                         <h3>{{ section.title }}</h3>
@@ -213,7 +204,7 @@ type ResponseBody = { bytes: number; kind: 'empty' | 'text' | 'omitted'; text?: 
 type PlatformResponse = { status: number; location: string | null; contentType: string | null; body: ResponseBody }
 type SubmissionTrace = { request: PlatformRequest; response?: PlatformResponse; error?: string }
 type DiagnosticStep = { name: string; startedAt: string; durationMs: number; outcome: 'ok' | 'error'; httpStatus?: number; code?: string }
-type RunRecord = { date: string; account: string; source: string; status: string; message: string; startedAt: string; finishedAt?: string; checkinPosts: number; responseStatus?: number | null; submissionTrace?: SubmissionTrace; code?: string; network?: 'direct' | 'proxy'; diagnostics?: DiagnosticStep[]; before?: Counters; after?: Counters }
+type RunRecord = { attemptId: string; attemptNumber: number; date: string; account: string; source: string; status: string; message: string; startedAt: string; finishedAt?: string; durationMs?: number; checkinPosts: number; responseStatus?: number | null; submissionTrace?: SubmissionTrace; code?: string; network?: 'direct' | 'proxy'; diagnostics?: DiagnosticStep[]; before?: Counters; after?: Counters }
 type ScheduleMode = 'fixed' | 'random'
 type CheckinState = { config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; account: string; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string }; runtime: { running: boolean; serverTime: string; nextRunAt: string | null; todayClaimed: boolean; retryAvailable?: boolean; nextIsRetry?: boolean }; records: RunRecord[]; lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] } }
 type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'vrwanba'
@@ -257,7 +248,22 @@ const selectedAction = ref('签到')
 const diagnosticCopyInput = ref<HTMLTextAreaElement | null>(null)
 const localOrigin = window.location.origin
 const form = reactive({ enabled: false, lotteryEnabled: false, time: '08:00', scheduleMode: 'fixed' as ScheduleMode, randomStart: '08:00', randomEnd: '10:00', account: '', cookie: '', password: '', allowInsecureLogin: false, proxy: '', fingerprint: '' })
-const latest = computed(() => state.value?.records[0])
+const shanghaiDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
+const latest = computed(() => state.value?.records.find((record) => record.date === shanghaiDay.format(new Date(state.value!.runtime.serverTime))))
+const historyKind = ref<'sign' | 'draw'>('sign')
+const historyPage = ref(1)
+const historyTotal = ref(0)
+const historyRecords = ref<RunRecord[]>([])
+const historyError = ref('')
+let historyRequest = 0
+const historyGroups = computed(() => {
+    const groups = new Map<string, RunRecord[]>()
+    for (const record of historyRecords.value) {
+        if (!groups.has(record.date)) groups.set(record.date, [])
+        groups.get(record.date)!.push(record)
+    }
+    return Array.from(groups, ([date, records]) => ({ date, records }))
+})
 const diagnosticSections = computed(() => {
     const record = selectedRecord.value
     if (!record) return []
@@ -285,7 +291,7 @@ let timer: ReturnType<typeof setInterval> | undefined
 let cookiePopup: Window | null = null
 async function api(route: string, body?: unknown, method = 'POST') {
     const suffix = provider.value === 'laowang' ? '' : '/' + provider.value
-    const response = await adminFetch('/api/checkin' + suffix + route, { method: body === undefined && route === '' ? 'GET' : method, headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined, body: body === undefined ? undefined : JSON.stringify(body) })
+    const response = await adminFetch('/api/checkin' + suffix + route, { method: body === undefined ? 'GET' : method, headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined, body: body === undefined ? undefined : JSON.stringify(body) })
     const value = await response.json()
     if (!response.ok) throw Object.assign(new Error(value.error || '请求失败，请确认后台服务已启动'), { code: value.code, diagnostic: value.diagnostic })
     return value
@@ -293,11 +299,35 @@ async function api(route: string, body?: unknown, method = 'POST') {
 function formatTime(value?: string | null) {
     return value ? new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(value)) : '—'
 }
-function statusLabel(status: string) {
-    return ({ success: '签到成功', already_signed: '今日已签到', failed: '执行失败', unconfirmed: '结果待确认', running: '执行中 / 待确认' } as Record<string, string>)[status] || status
+function statusLabel(status: string, draw = false) {
+    return ({ success: draw ? '抽奖成功' : '签到成功', skipped: draw ? '今日免费次数已用完' : '今日已签到', already_signed: '今日已签到', failed: '执行失败', unconfirmed: '结果待确认', interrupted: '服务中断', running: '执行中' } as Record<string, string>)[status] || status
+}
+async function loadHistory() {
+    const request = ++historyRequest
+    try {
+        const value = await api(`/history?kind=${historyKind.value}&page=${historyPage.value}`) as { total: number; records: RunRecord[] }
+        if (request !== historyRequest) return
+        historyTotal.value = value.total
+        const lastPage = Math.max(1, Math.ceil(value.total / 10))
+        if (historyPage.value > lastPage) return changeHistoryPage(lastPage)
+        historyRecords.value = value.records
+        historyError.value = ''
+    } catch (reason) {
+        if (request === historyRequest) historyError.value = (reason as Error).message
+    }
+}
+function changeHistoryPage(page: number) {
+    historyPage.value = page
+    void loadHistory()
+}
+function changeHistoryKind(kind: string | number) {
+    historyKind.value = kind === 'draw' ? 'draw' : 'sign'
+    historyRecords.value = []
+    historyTotal.value = 0
+    changeHistoryPage(1)
 }
 function statusType(status: string) {
-    return status === 'success' || status === 'already_signed' ? 'success' : status === 'failed' ? 'danger' : 'warning'
+    return ['success', 'already_signed', 'skipped'].includes(status) ? 'success' : status === 'failed' ? 'danger' : 'warning'
 }
 function sourceLabel(source: string) {
     return ({ scheduled: '定时执行', manual: '手动执行', verified: '首次验证' } as Record<string, string>)[source] || source
@@ -340,7 +370,7 @@ function formatStep(step: DiagnosticStep) {
 async function copyDiagnostics() {
     const record = selectedRecord.value
     if (!record) return
-    const text = [siteName.value + ' · ' + record.date + ' · ' + sourceLabel(record.source) + ' · ' + statusLabel(record.status), ...diagnosticSections.value.map((section) => '[' + section.title + ']\n' + section.text)].join('\n\n')
+    const text = [siteName.value + ' · ' + record.date + ' · ' + sourceLabel(record.source) + ' · ' + statusLabel(record.status, selectedAction.value === '抽奖'), ...diagnosticSections.value.map((section) => '[' + section.title + ']\n' + section.text)].join('\n\n')
     await copyDiagnosticText(text, diagnosticCopyInput.value)
 }
 async function copyDiagnosticText(text: string, input: HTMLTextAreaElement | null) {
@@ -370,6 +400,7 @@ async function refresh(initial = false, quiet = false) {
             Object.assign(form, { enabled, time, scheduleMode, randomStart, randomEnd, account, allowInsecureLogin, proxy, lotteryEnabled: state.value.lottery?.enabled ?? false })
         }
         error.value = ''
+        await loadHistory()
     } catch (reason) {
         error.value = (reason as Error).message
     } finally {
@@ -390,6 +421,7 @@ async function save() {
         form.password = ''
         form.fingerprint = ''
         inspection.value = null
+        changeHistoryPage(1)
         ElMessage.success('配置已保存')
     } catch (reason) {
         ElMessage.error((reason as Error).message)
@@ -477,6 +509,12 @@ function receiveCookie(event: MessageEvent) {
     ElMessage.success(`已获取${siteName.value} Cookie，请点击保存配置`)
 }
 watch(provider, async () => {
+    historyRequest++
+    historyKind.value = 'sign'
+    historyPage.value = 1
+    historyTotal.value = 0
+    historyRecords.value = []
+    historyError.value = ''
     closeCookiePopup()
     helperDialog.value = false
     state.value = null
@@ -499,6 +537,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped lang="scss">
+.history-day h3 { font-size: 13px; margin: 16px 0 4px; color: var(--el-text-color-secondary); }
+.history-pages { margin-top: 16px; justify-content: flex-end; }
 .checkin-page {
     min-width: 0;
     color: var(--ui-text);

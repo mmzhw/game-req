@@ -10,6 +10,7 @@ import koaStatic from 'koa-static'
 import { koaBody } from 'koa-body'
 import { WebSocketServer } from 'ws'
 import { CheckinService, registerCheckinRoutes } from './checkin/service.js'
+import { CheckinHistory } from './checkin/history.js'
 import { CheckinMail, registerCheckinMailRoutes } from './checkin/mail.js'
 import { FnatClient, FNAT_SITE } from './checkin/fnat.js'
 import {
@@ -29,6 +30,8 @@ import { ItemsRepository, registerItemsRoutes } from './items.js'
 import { GamesRepository, registerGameRoutes } from './games.js'
 import { AdminAuth } from './admin/auth.js'
 import { adminDatabaseFile, dataDir, openDatabase } from './admin/db.js'
+import { migrateAppDatabase } from './admin/migrations.js'
+import { GameSendHistory, registerGameSendHistoryRoutes } from './admin/game-send-history.js'
 import { isUpdateUpload, registerUpdateRoutes } from './update/routes.js'
 
 console.log('process.env.NODE_ENV', process.env.NODE_ENV)
@@ -39,11 +42,17 @@ const app = new Koa({ proxy: process.env.GAME_REQ_TRUST_PROXY === '1' })
 const router = new Router()
 const checkinDir = process.env.CHECKIN_DATA_DIR || path.join(dataDir, 'checkin')
 const appDatabase = openDatabase(adminDatabaseFile)
+migrateAppDatabase(appDatabase)
+const checkinHistory = new CheckinHistory(appDatabase)
+const gameSendHistory = new GameSendHistory(appDatabase)
+gameSendHistory.interrupt()
+gameSendHistory.prune()
+registerGameSendHistoryRoutes(router, gameSendHistory)
 const auth = new AdminAuth(appDatabase)
 auth.register(router)
 const checkinMail = new CheckinMail(appDatabase, { keyFile: path.join(dataDir, 'checkin-mail.key') })
 registerCheckinMailRoutes(router, checkinMail)
-const checkinService = await new CheckinService({ dataDir: checkinDir, mail: checkinMail }).init()
+const checkinService = await new CheckinService({ dataDir: checkinDir, mail: checkinMail, historyStore: checkinHistory }).init()
 const checkinSites = [
     {
         site: { id: 'fnat', name: 'FNAT 内网穿透', url: FNAT_SITE, requiresFingerprint: false, supportsLottery: true, supportsPassword: true, passwordOnly: true, requiresInsecureLogin: true, executionTimeoutMs: 300000 },
@@ -66,7 +75,7 @@ const checkinSites = [
         clientFactory: (config) => new VrwanbaClient(config)
     }
 ]
-const otherCheckinServices = await Promise.all(checkinSites.map((options) => new CheckinService({ dataDir: checkinDir, mail: checkinMail, ...options }).init()))
+const otherCheckinServices = await Promise.all(checkinSites.map((options) => new CheckinService({ dataDir: checkinDir, mail: checkinMail, historyStore: checkinHistory, ...options }).init()))
 registerCheckinRoutes(router, checkinService, otherCheckinServices)
 const readBuildFile = (file) => JSON.parse(fs.readFileSync(new URL(file, import.meta.url), 'utf8'))
 const build = process.env.GAME_REQ_MANAGED_RELEASE === '1' ? readBuildFile('./.release.json') : { id: 'local' }
@@ -121,97 +130,8 @@ const normalizeHeaders = (headers) => {
     return headers
 }
 
-const getRequestUrl = (config, nativeRequest) => {
-    try {
-        const host = nativeRequest?.getHeader?.('host') || normalizeHeaders(config?.headers)?.host
-        if (nativeRequest?.protocol && nativeRequest?.path && host) {
-            return `${nativeRequest.protocol}//${host}${nativeRequest.path}`
-        }
-    } catch (e) {}
-
-    if (!config) {
-        return ''
-    }
-    let url = `${config.baseURL || ''}${config.url || ''}`
-    if (config.params) {
-        const params = qs.stringify(config.params)
-        if (params) {
-            url += `${url.includes('?') ? '&' : '?'}${params}`
-        }
-    }
-    return url
-}
-
-const formatResponseData = (data) => {
-    if (data === undefined || data === null || data === '') {
-        return '(空)'
-    }
-    if (typeof data === 'string') {
-        const text = data.trim()
-        if (!text) {
-            return '(空)'
-        }
-        try {
-            return JSON.stringify(JSON.parse(text), null, 2)
-        } catch (e) {
-            return text
-        }
-    }
-    try {
-        return JSON.stringify(data, null, 2)
-    } catch (e) {
-        return String(data)
-    }
-}
-
-const formatRequestBody = (data) => {
-    if (data === undefined || data === null || data === '') {
-        return '(无)'
-    }
-    const text = Buffer.isBuffer(data) ? data.toString() : typeof data === 'string' ? data : JSON.stringify(data)
-    try {
-        return JSON.stringify(JSON.parse(text), null, 2)
-    } catch (e) {}
-
-    if (text.includes('=') || text.includes('&')) {
-        try {
-            const params = Array.from(new URLSearchParams(text).entries())
-            if (params.length) {
-                return params.map(([key, value]) => `  ${key}: ${value}`).join('\n')
-            }
-        } catch (e) {
-            return text
-        }
-    }
-    return text
-}
-
-const formatRequestLog = ({ body, option, result, error, durationMs, repeatIndex, repeatTotal }) => {
-    const config = result?.config || error?.config || option
-    const nativeRequest = result?.request || error?.request
-    const response = result || error?.response
-    const method = String(config?.method || option.method || '').toUpperCase()
-    const repeatLabel = repeatIndex && repeatTotal ? `  第 ${repeatIndex}/${repeatTotal} 次` : ''
-    const lines = [
-        `${body.account || '-'}  ${body.name || '-'}${repeatLabel}  ${durationMs}ms`,
-        '',
-        '[请求]',
-        `${method} ${getRequestUrl(config, nativeRequest)}`,
-        '请求内容',
-        formatRequestBody(config?.data),
-        '',
-        '[响应]'
-    ]
-
-    if (response) {
-        lines.push(`HTTP ${response.status} ${response.statusText || ''}`.trim(), formatResponseData(response.data))
-    } else {
-        lines.push(`请求失败${error?.code ? ` (${error.code})` : ''}: ${error?.message || '未知错误'}`)
-    }
-    return lines.join('\n')
-}
-
-const sendLog = (message) => {
+const notifySendHistory = (game, jobId) => {
+    const message = JSON.stringify({ type: 'game-send-history', game, jobId })
     for (const client of websocketServer.clients) {
         if (client.readyState !== 1) continue
         if (!auth.requestSession(client.request)) client.close(1008)
@@ -280,7 +200,11 @@ const getSessionCookie = async (body, forceResolve = false) => {
 const sendRequest = async (body, option, forceResolve = false) => {
     const headers = { ...normalizeHeaders(body.headers) }
     if (body.session) {
-        headers.Cookie = await getSessionCookie(body, forceResolve)
+        try {
+            headers.Cookie = await getSessionCookie(body, forceResolve)
+        } catch {
+            throw Object.assign(new Error('Session binding failed'), { gameOperationNotSent: true })
+        }
     }
     option.headers = headers
     return axios(option)
@@ -308,56 +232,16 @@ const sendWithSession = async (body, option) => {
     }
 }
 
-const axiosContent = async (bodys = [], intervalMs, repeat = {}) => {
-    for (let i = 0; i < bodys.length; i++) {
-        let body = bodys[i]
-        let option = {
-            method: body.realReqMethod,
-            url: body.realReqUrl,
-            maxRedirects: 0,
-            proxy: false,
-            timeout: 15000,
-            maxContentLength: 1024 * 1024
-        }
-        if (body.params) {
-            option.params = body.params
-        }
-        if (body.data) {
-            option.data = body.data
-        }
-        if (body.formData) {
-            option.data = qs.stringify(body.formData)
-        }
-        const startedAt = Date.now()
-        try {
-            const result = await sendWithSession(body, option)
-            sendLog(
-                formatRequestLog({
-                    body,
-                    option,
-                    result,
-                    error: null,
-                    durationMs: Date.now() - startedAt,
-                    ...repeat
-                })
-            )
-        } catch (error) {
-            sendLog(
-                formatRequestLog({
-                    body,
-                    option,
-                    result: null,
-                    error,
-                    durationMs: Date.now() - startedAt,
-                    ...repeat
-                })
-            )
-        }
-        if (intervalMs) {
-            await sleep(intervalMs)
-        }
-    }
-}
+const sendGameOperation = (body) => sendWithSession(body, {
+    method: body.realReqMethod,
+    url: body.realReqUrl,
+    maxRedirects: 0,
+    proxy: false,
+    timeout: 15000,
+    maxContentLength: 1024 * 1024,
+    params: body.params,
+    data: body.formData ? qs.stringify(body.formData) : undefined
+})
 
 router
     .post('/api', async (ctx) => {
@@ -367,20 +251,20 @@ router
         if (!Array.isArray(reqData) || !reqData.length || !Number.isSafeInteger(repeatTotal) || repeatTotal < 1 ||
             reqData.length * repeatTotal > 1000 || !Number.isFinite(intervalMs) || intervalMs < 0 || intervalMs > 60000)
             ctx.throw(400, '请求数据无效：任务最多 1000 次请求，间隔为 0–60 秒')
+        const gameKey = String(reqData[0]?.game || '')
+        const game = games.get(gameKey)
         const requests = reqData.map((body) => {
-            const game = games.get(String(body?.game || ''))
-            const allowedRequests = new Set(
-                (game.config.operations || []).map((operation) => `${operation.method || 'POST'} ${operation.url}`)
-            )
             const target = body?.realReqUrl
             const method = String(body?.realReqMethod || '').toUpperCase()
-            if (!game.enabled || !allowedRequests.has(`${method} ${target}`) || typeof body.account !== 'string' ||
+            const operations = game.config.operations || []
+            const matches = (entry) => entry?.url === target && (entry?.method || 'POST') === method
+            const operation = Number.isSafeInteger(body?.operationIndex) ? operations[body.operationIndex] : operations.find(matches)
+            if (body?.game !== gameKey || !game.enabled || !matches(operation) || typeof body.account !== 'string' ||
                 body.account.length > 128 || !body.formData || typeof body.formData !== 'object' || Array.isArray(body.formData))
                 ctx.throw(400, '发送请求不符合已配置的游戏平台')
-            const operation = (game.config.operations || []).find((entry) => entry.url === target && (entry.method || 'POST') === method)
             const needsSession = !!operation?.session?.resolveUrl
             return {
-                realReqUrl: target, realReqMethod: method, account: body.account, name: String(body.name || '').slice(0, 250),
+                realReqUrl: target, realReqMethod: method, account: body.account, operation: operation.name,
                 params: method === 'GET' ? body.formData : undefined,
                 formData: method === 'POST' ? body.formData : undefined,
                 headers: needsSession ? {
@@ -389,20 +273,14 @@ router
                 session: needsSession ? { RESOLVE_URL: operation.session.resolveUrl, ACCOUNT_FIELD: 'account' } : undefined
             }
         })
-        ctx.body = '正在处理，结果查看ws信息'
-        if (repeatTime) {
-            for (let i = 0; i < repeatTotal; i++) {
-                await axiosContent(requests, intervalMs, {
-                    repeatIndex: i + 1,
-                    repeatTotal
-                })
-                if (intervalMs) {
-                    await sleep(intervalMs)
-                }
-            }
-        } else {
-            await axiosContent(requests, intervalMs)
-        }
+        const jobId = gameSendHistory.create(gameKey, requests, repeatTotal)
+        const notify = () => notifySendHistory(gameKey, jobId)
+        ctx.status = 202
+        ctx.body = { jobId }
+        setImmediate(() => {
+            gameSendHistory.execute(jobId, requests, repeatTotal, intervalMs, { send: sendGameOperation, notify, sleep, repeatGap: !!repeatTime })
+                .catch(() => console.error('[GAME SEND] 无法收尾发送批次'))
+        })
     })
 
 function tlsOptions(directory) {
@@ -449,6 +327,9 @@ websocketServer.on('connection', (ws) => {
 
 /* 开始监听/启动服务（指定3000端口与成功回调） */
 mainServer.listen(Number(process.env.GAME_REQ_PORT || 3000), process.env.GAME_REQ_HOST, () => {
+    setInterval(() => {
+        try { gameSendHistory.prune() } catch { console.error('[GAME SEND] 无法清理过期历史') }
+    }, 86400000).unref()
     checkinMail.start()
     checkinService.start()
     for (const service of otherCheckinServices) service.start()

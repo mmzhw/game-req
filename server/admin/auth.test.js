@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
+import http from 'node:http'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -24,6 +25,8 @@ async function startBackend(context) {
     }
     context.after(async () => {
         await stop()
+        assert.equal(path.dirname(path.resolve(data)), path.resolve(os.tmpdir()))
+        assert.ok(path.basename(data).startsWith('game-req-admin-'))
         await fs.rm(data, { recursive: true, force: true })
     })
     const start = async () => {
@@ -68,6 +71,8 @@ test('first setup, authorization, persistent login, password reset and logout th
     assert.deepEqual(await (await request(base, '/api/auth/status')).json(), { setupRequired: true, username: null })
     assert.equal((await request(base, '/api/items/catalogs')).status, 401)
     assert.equal((await request(base, '/api/checkin/sites')).status, 401)
+    assert.equal((await request(base, '/api/checkin/history')).status, 401)
+    assert.equal((await request(base, '/api/games/smoke/send-history')).status, 401)
     assert.equal((await request(base, '/api/checkin/mail')).status, 401)
     assert.equal((await request(base, '/api/checkin/mail/test', { body: {} })).status, 401)
     assert.equal((await request(base, '/assets/%67ame-options-fixture.js')).status, 401)
@@ -141,4 +146,56 @@ test('first setup, authorization, persistent login, password reset and logout th
     cookie = login.headers.get('set-cookie').split(';')[0]
     assert.equal((await request(base, '/api/auth/logout', { body: {}, cookie })).status, 204)
     assert.equal((await request(base, '/api/items/catalogs', { cookie })).status, 401)
+})
+
+test('game sends persist by batch and round across WebSocket disconnect and process restart', { timeout: 30000 }, async (t) => {
+    const backend = await startBackend(t)
+    let count = 0
+    const platform = http.createServer((req, res) => {
+        req.resume()
+        const result = [{ ok: true }, { ok: false }, { result: 'opaque' }][count++]
+        if (!result) return req.socket.destroy()
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ ...result, privateValue: 'private-platform-body' }))
+    })
+    platform.listen(0, '127.0.0.1')
+    await once(platform, 'listening')
+    t.after(() => new Promise((resolve) => platform.close(resolve)))
+    let base = await backend.start()
+    const auth = await request(base, '/api/auth/setup', { body: { username, password } })
+    const cookie = auth.headers.get('set-cookie').split(';')[0]
+    const route = '/api/games/fixture/send-history'
+    const url = `http://127.0.0.1:${platform.address().port}/apply?token=private-query`
+    const game = await request(base, '/api/games', { cookie, body: { key: 'fixture', name: '模拟游戏', config: { operations: [{ name: '测试动作', mode: 'command', url, method: 'POST', params: {} }] } } })
+    assert.equal(game.status, 200, await game.text())
+    const ws = new WebSocket(base.replace('http:', 'ws:') + '/ws', { origin: base, headers: { Cookie: cookie } })
+    t.after(() => ws.terminate())
+    await once(ws, 'open')
+    const firstMessage = once(ws, 'message')
+    const reqData = ['demo-account', 'test-account'].map((account) => ({ game: 'fixture', account, operationIndex: 0, name: 'private-client-name', realReqUrl: url, realReqMethod: 'POST', formData: { data: 'private-form-value' } }))
+    const posted = await request(base, '/api', { cookie, body: { reqData, repeatTime: 2, intervalTime: 0.05 } })
+    assert.equal(posted.status, 202)
+    const { jobId } = await posted.json()
+    assert.deepEqual(JSON.parse(String((await firstMessage)[0])), { type: 'game-send-history', game: 'fixture', jobId })
+    ws.close()
+    await once(ws, 'close')
+    let record
+    for (let attempt = 0; attempt < 100; attempt++) {
+        const response = await request(base, `${route}/${jobId}`, { cookie })
+        record = await response.json()
+        if (record.job.status === 'completed') break
+        await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.equal(record.job.status, 'completed')
+    assert.deepEqual(record.results.map(({ round, request_index, status }) => [round, request_index, status]), [
+        [1, 1, 'platform_success'], [1, 2, 'platform_failed'], [2, 1, 'http_response'], [2, 2, 'unconfirmed']
+    ])
+    assert.doesNotMatch(JSON.stringify(record), /private-|demo-account|test-account/)
+    assert.equal((await (await request(base, `${route}?status=completed`, { cookie })).json()).total, 1)
+    assert.equal((await (await request(base, `${route}?from=2000-01-01&to=2000-01-02`, { cookie })).json()).total, 0)
+    assert.equal((await request(base, '/api/games/fixture/delete', { cookie, body: {} })).status, 204)
+    await backend.stop()
+    base = await backend.start()
+    assert.deepEqual(await (await request(base, `${route}/${jobId}`, { cookie })).json(), record)
+    assert.equal(count, 4)
 })

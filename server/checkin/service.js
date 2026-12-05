@@ -88,9 +88,10 @@ async function atomicWrite(file, value) {
 }
 
 export class CheckinService {
-    constructor({ dataDir = process.env.CHECKIN_DATA_DIR || DEFAULT_DATA_DIR, clientFactory = (config) => new LaowangClient(config), clock = () => new Date(), mail, site = { id: 'laowang', name: '老王论坛', url: SITE, requiresFingerprint: true, parseCookie: parseCookieHeader } } = {}) {
+    constructor({ dataDir = process.env.CHECKIN_DATA_DIR || DEFAULT_DATA_DIR, clientFactory = (config) => new LaowangClient(config), clock = () => new Date(), mail, historyStore, site = { id: 'laowang', name: '老王论坛', url: SITE, requiresFingerprint: true, parseCookie: parseCookieHeader } } = {}) {
         this.site = site
         this.mail = mail
+        this.historyStore = historyStore
         this.dataDir = site.id === 'laowang' ? dataDir : path.join(dataDir, site.id)
         this.runsDir = path.join(this.dataDir, 'runs')
         this.drawsDir = site.supportsLottery ? path.join(this.dataDir, 'draws') : null
@@ -123,6 +124,11 @@ export class CheckinService {
             if (purgeQdFallback) await atomicWrite(this.configFile, this.config)
         } catch (error) {
             if (error.code !== 'ENOENT') throw error
+        }
+        if (this.historyStore) {
+            await this.historyStore.importFiles(this.site.id, 'sign', this.runsDir)
+            if (this.drawsDir) await this.historyStore.importFiles(this.site.id, 'draw', this.drawsDir)
+            this.historyStore.recoverInterrupted(this.site.id)
         }
         await this.recoverMail()
         return this
@@ -219,11 +225,27 @@ export class CheckinService {
         }
     }
     async history(dir = this.runsDir) {
+        if (this.historyStore) return this.historyStore.list(this.site.id, this.config.account, dir === this.runsDir ? 'sign' : 'draw', 1, 5).records
         const records = await Promise.all((await fs.readdir(dir)).filter((name) => name.endsWith('.json')).map(async (name) => JSON.parse(await fs.readFile(path.join(dir, name), 'utf8'))))
         return records
             .filter((record) => record.account === this.config.account)
             .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
             .slice(0, 30)
+    }
+    historyPage({ kind = 'sign', page = '1', size = '10' } = {}) {
+        if (!['sign', 'draw'].includes(kind) || (kind === 'draw' && !this.drawsDir) ||
+            !/^\d{1,5}$/.test(page) || Number(page) < 1 || !/^\d{1,2}$/.test(size) || Number(size) < 1 || Number(size) > 50) {
+            throw new CheckinError('CONFIG_INVALID', '执行记录查询条件无效')
+        }
+        return this.historyStore.list(this.site.id, this.config.account, kind, Number(page), Number(size))
+    }
+    saveHistory(record, draw) {
+        try {
+            this.historyStore?.save(this.site.id, draw ? 'draw' : 'sign', record)
+        } catch {
+            // The daily snapshot remains authoritative for scheduling and submission locks.
+            console.error('[CHECKIN] 无法保存 SQLite 执行历史')
+        }
     }
     async drawClaimed(config, date) {
         const record = await this.readRecord(config.account, date, this.drawsDir)
@@ -373,6 +395,7 @@ export class CheckinService {
             }
         }
         await atomicWrite(file, record)
+        this.saveHistory(record, draw)
         if (!draw) this.enqueueMail(record)
     }
     async run(source = 'manual', draw = false) {
@@ -401,10 +424,10 @@ export class CheckinService {
                 throw error
             }
             record = { date, account: config.account, source, network: config.proxy ? 'proxy' : 'direct', status: 'running', phase: 'reserved', startedAt: this.clock().toISOString(), checkinPosts: 0, message: `正在检查登录态和${action}状态` }
+            record.attemptId = randomUUID()
+            record.attemptNumber = retry ? (previous.attemptNumber ?? (previous.retryCount ?? 0) + 1) + 1 : 1
             if (!draw) {
                 this.enqueueMail(previous)
-                record.attemptId = randomUUID()
-                record.attemptNumber = mayRetrySign ? (previous.attemptNumber ?? (previous.retryCount ?? 0) + 1) + 1 : 1
                 if (this.site.id === 'xsijishe') {
                     record.retryCount = mayRetrySign ? (Number.isSafeInteger(previous?.retryCount) ? previous.retryCount : 0) + 1 : 0
                     record.firstAttemptAt = mayRetrySign ? (previous?.firstAttemptAt || previous?.startedAt || record.startedAt) : record.startedAt
@@ -417,6 +440,7 @@ export class CheckinService {
                 await lock.close()
             }
             await atomicWrite(file, record)
+            this.saveHistory(record, draw)
             controller = new AbortController()
             client = this.clientFactory({ ...config, signal: controller.signal }, this.config === config ? this.passwordSession : undefined)
             let result
@@ -431,6 +455,7 @@ export class CheckinService {
                         record.message = '已保留本次提交，正在确认结果'
                         if (client.diagnostics?.length) record.diagnostics = [...client.diagnostics]
                         await atomicWrite(file, record)
+                        this.saveHistory(record, draw)
                         if (controller.signal.aborted) throw new CheckinError('EXECUTION_TIMEOUT', '签到任务执行超时，已中止')
                     }
                 })
@@ -519,6 +544,7 @@ export function registerCheckinRoutes(router, service, otherSites = []) {
     for (const item of [service, ...otherSites]) {
         const base = item === service ? '/api/checkin' : '/api/checkin/' + item.site.id
         router.get(base, wrap(() => item.state()))
+        if (item.historyStore) router.get(base + '/history', wrap((ctx) => item.historyPage(ctx.query)))
         router.put(base + '/config', wrap((ctx) => item.saveConfig(ctx.request.body)))
         router.post(base + '/inspect', wrap(() => item.inspect()))
         router.post(base + '/run', wrap(() => item.run('manual')))

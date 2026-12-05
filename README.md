@@ -6,7 +6,7 @@
 
 | 模块 | 用途 |
 | --- | --- |
-| 游戏控制台 | 管理游戏及请求模板、提交游戏后台请求并查看反馈。仅用于有权限操作的服务。 |
+| 游戏控制台 | 管理游戏及请求模板、提交游戏后台请求、按游戏和日期查看批次与逐条发送结果。仅用于有权限操作的服务。 |
 | 物品目录 | 查询、定位、编辑物品，支持批量导入预览与确认。首次启动会读取内置目录。 |
 | 存档编辑 | 支持《大侠立志传》和《下一站江湖 2》存档；修改前请保留原始存档。 |
 | 每日签到 | 支持老王论坛、FNAT、司机社、万能福利吧、VR魔趣网和 VR玩吧。各站点可独立配置认证、时间与代理；可在后台配置 [签到失败邮件通知](server/checkin/README.md#签到失败邮件通知)。 |
@@ -23,7 +23,7 @@
 | 前端工具 | [Lodash](https://lodash.com/) | 存档和游戏请求配置的数据处理。 |
 | 服务端 | [Node.js 24](https://nodejs.org/)、[Koa](https://koajs.com/)、koa-router、koa-body、koa-static、[ws](https://github.com/websockets/ws) | HTTP 中间件、API 路由、JSON 与文件上传、静态资源、WebSocket 执行反馈。 |
 | 网络 | [Axios](https://axios-http.com/)、qs、[https-proxy-agent](https://github.com/TooTallNate/proxy-agents) | 前端 API、游戏和部分签到请求、查询参数序列化、可选代理连接。 |
-| 数据与认证 | [SQLite](https://sqlite.org/)（Node 内置 node:sqlite）、node:crypto | 管理员、会话、游戏、物品与邮件配置及队列；管理员密码用 scrypt 和随机盐派生哈希。签到使用独立的文件配置、记录和锁。 |
+| 数据与认证 | [SQLite](https://sqlite.org/)（Node 内置 node:sqlite）、node:crypto | 管理员、会话、游戏、物品、邮件配置及队列、逐次签到和游戏发送历史；管理员密码用 scrypt 和随机盐派生哈希。签到凭据、每日状态快照和防重锁仍使用文件。 |
 | 邮件通知 | [Nodemailer](https://nodemailer.com/) | 通过管理员配置的 SMTP 发送签到失败与测试邮件；授权码以 AES-256-GCM 加密存储。 |
 | 签到 | [wreq-js](https://github.com/sqdshguy/wreq-js)、[Sharp](https://sharp.pixelplumbing.com/)、[PycURL](https://pycurl.io/)、[PyPasser](https://pypi.org/project/PyPasser/) | 针对不同站点的 HTTP 传输和图像处理；Python 只用于指定路径，不需要常驻浏览器进程。 |
 | 部署与更新 | [Docker](https://www.docker.com/)、[PM2](https://pm2.io/)、[compressing](https://github.com/node-modules/compressing) | 封装运行环境、管理服务进程、生成和解包 ZIP。运行镜像组合 Node Alpine 和 a76yyyy/pycurl 基础镜像。 |
@@ -103,12 +103,14 @@ docker run -d --name game-req --restart unless-stopped -p 127.0.0.1:3000:3000 -v
 | --- | --- |
 | `GAME_REQ_HOST`、`GAME_REQ_PORT` | 后端默认监听未指定地址和 3000；node:dev 绑定 127.0.0.1。容器内保持默认端口，外部端口通过端口映射调整。 |
 | `GAME_REQ_STATIC_DIR` | 默认为相对工作目录的 ./dist；从仓库根目录直接启动时指向 server/dist。 |
-| `GAME_REQ_DATA_DIR` | 本地 server/data，容器 /opt/server/data。包含 app.db（管理员、会话、邮件配置与队列）、items.db（游戏与物品）和配置 SMTP 后生成的 checkin-mail.key。 |
-| `CHECKIN_DATA_DIR` | 默认为业务数据目录下的 checkin/；保存各站点配置、执行记录与锁。 |
+| `GAME_REQ_DATA_DIR` | 本地 server/data，容器 /opt/server/data。包含 app.db（管理员、会话、邮件配置与队列、签到尝试、游戏发送批次与明细）、items.db（游戏与物品）和配置 SMTP 后生成的 checkin-mail.key。 |
+| `CHECKIN_DATA_DIR` | 默认为业务数据目录下的 checkin/；保存各站点配置和凭据、每日状态快照与锁。 |
 | `GAME_REQ_TLS_DIR`、`GAME_REQ_TRUST_PROXY` | 分别用于生产模式下直接 HTTPS 与可信反代识别。 |
 | `FNAT_PYTHON`、`CHECKIN_PYCURL_PYTHON` | 两种可选签到路径的 Python 解释器。 |
 
 迁移前先停止服务，备份完整数据目录（含存在的 SQLite WAL 文件与签到锁）；独立签到目录也需一并备份。不要让两个实例同时执行同一账号的计划。镜像与发布包不能代替业务备份。
+
+每次游戏发送生成一个批次，页面刷新或 WebSocket 重连时从 SQLite 补查。HTTP 有响应不代表发放成功，只有返回明确的成功或失败标志才标记为平台确认。服务中断后，尚未开始的请求显示为「未发送」，正在发送的请求显示为「结果待确认」，不会自动重放。历史保留 90 天（从批次结束起）；账号脱敏，不记录原始参数、响应正文或凭据。旧版仅在浏览器显示的日志无法补回。
 
 ## 测试、更新与回滚
 
@@ -121,5 +123,10 @@ npx --yes pnpm@10.28.0 run package:update
 
 - `test` 使用模拟网络和临时数据，覆盖管理员认证、游戏、物品、签到和更新包。不需要真实站点账号。可用 `checkin:test`、`update:test` 分开验证。
 - `build-only` 生成两个 HTML 入口及静态资源；`package:update` 生成 `server/dist.zip`（仅前端）和 `server/release.zip`（前端、Node 服务端和依赖清单）。`build` 是正式发版命令，会先修改 package.json 的版本号。
-- 容器后台的「服务更新」有两个上传入口。服务端更新会在容器内安装生产依赖；切换文件后检查服务，失败时尝试恢复上一版。只上传可信包，此流程不提供签名认证。
-- 网页更新不改变镜像或替换数据卷。重建容器会回到所选镜像的版本；Dockerfile、Python 依赖、更新进程等变更应重建镜像。程序回滚不等于数据库或签到记录回滚。
+| 变更范围 | 更新方式 |
+| --- | --- |
+| 只改页面、样式、静态资源，不依赖新 API | 网页「前端更新」上传 `dist.zip`。 |
+| Node 服务、现有运行环境可支持的生产依赖、SQLite 新表或迁移，以及依赖这些新 API 的页面 | 网页「服务端更新」上传 `release.zip`；容器内安装生产依赖，重启服务时自动执行数据库迁移。本次两套历史使用此方式。 |
+| Node 或 Python 运行环境、Python 或系统依赖、PM2、容器启动器或更新进程 | 构建并替换 Docker 镜像；在非 Docker 部署中直接更新对应环境和程序。 |
+
+服务端包只上传可信来源，更新流程不提供签名验证。更新失败时尝试回退代码；不会回退数据库、签到快照或游戏操作。网页更新不替换数据卷，也不修改镜像；重建容器会回到选用镜像自带的版本。
