@@ -5,11 +5,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { CheckinService } from './service.js'
 import {
+    BbxyClient,
     VrmooClient,
     VrwanbaClient,
     WnflbClient,
     XsijisheClient,
     parseVrwanbaCookie,
+    parseBbxyToken,
     parseWnflbCookie,
     parseWnflbPage,
     parseXsijisheCookie,
@@ -257,6 +259,134 @@ test('VRMOO uses HTTPS password login, one mission write and a verified readback
     assert.doesNotMatch(JSON.stringify(client.submissionTrace), /private-password|tttttttt/)
 })
 
+test('BBXY uses the configured token, one JSON write and a verified readback', async () => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
+    const token = 'signed-session-token.'.repeat(3)
+    const order = []
+    let stateReads = 0
+    const client = new BbxyClient({ account: 'member@example.com', password: token }, transport(async ({ method, url, data, headers }) => {
+        const pathname = new URL(url).pathname
+        order.push(`${method} ${pathname}`)
+        assert.equal(headers.Authorization, token)
+        assert.equal(headers.Referer, 'https://bbxy.buzz/user')
+        if (method === 'GET') {
+            return { status: 200, headers: { 'content-type': 'application/json' }, data: { data: { checked_in: stateReads++ > 0, date: today } } }
+        }
+        assert.deepEqual(data, {})
+        assert.equal(headers['Content-Type'], 'application/json')
+        return { status: 200, headers: { 'content-type': 'application/json' }, data: { data: { code: 'ok', msg: '签到成功，获得 1024 MB 流量' } } }
+    }))
+    const result = await client.execute({ beforePost: async () => order.push('reserved') })
+    assert.equal(result.status, 'success')
+    assert.match(result.message, /1024 MB/)
+    assert.deepEqual(order, [
+        'GET /api/v1/bbxy/checkin',
+        'reserved',
+        'POST /api/v1/bbxy/checkin',
+        'GET /api/v1/bbxy/checkin'
+    ])
+    assert.deepEqual(client.submissionTrace.request, { method: 'POST', url: 'https://bbxy.buzz/api/v1/bbxy/checkin', contentType: 'application/json', fields: [] })
+    assert.doesNotMatch(JSON.stringify(client.submissionTrace), /signed-session-token/)
+})
+
+test('BBXY skips an already-signed day without a write', async () => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
+    const token = 'existing-session-token.'.repeat(3)
+    const calls = []
+    const client = new BbxyClient({ account: 'member@example.com', password: token }, transport(async ({ method, url, headers }) => {
+        calls.push(`${method} ${new URL(url).pathname}`)
+        assert.equal(headers.Authorization, token)
+        return { status: 200, headers: {}, data: { data: { checked_in: true, date: today } } }
+    }))
+    const result = await client.execute({ beforePost: async () => assert.fail('must not reserve an already-signed check-in') })
+    assert.equal(result.status, 'skipped')
+    assert.equal(result.checkinPosts, 0)
+    assert.deepEqual(calls, ['GET /api/v1/bbxy/checkin'])
+})
+
+test('BBXY validates a manually configured token', () => {
+    const token = 'configured-session-token.'.repeat(3)
+    assert.equal(parseBbxyToken(`  ${token}  `), token)
+    assert.throws(() => parseBbxyToken('Bearer ' + token), { code: 'TOKEN_INVALID' })
+    assert.throws(() => parseBbxyToken('short-token'), { code: 'TOKEN_INVALID' })
+})
+
+test('BBXY maps an expired token to an actionable diagnostic', async () => {
+    const token = 'expired-session-token.'.repeat(3)
+    const client = new BbxyClient({ account: 'member@example.com', password: token }, transport(async () => ({ status: 403, headers: {}, data: { message: 'expired' } })))
+    await assert.rejects(() => client.inspect(), (error) => {
+        assert.equal(error.code, 'SESSION_EXPIRED')
+        assert.match(error.message, /Token 已失效/)
+        assert.equal(error.inspectionDiagnostic.stage, '读取百变小樱签到状态')
+        assert.equal(error.inspectionDiagnostic.upstreamStatus, 403)
+        return true
+    })
+    assert.doesNotMatch(JSON.stringify(client.diagnostics), /expired-session-token/)
+})
+
+test('BBXY fails closed when a successful write is not confirmed by the status endpoint', async () => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
+    const token = 'existing-session-token.'.repeat(3)
+    let reservations = 0
+    const client = new BbxyClient({ account: 'member@example.com', password: token }, transport(async ({ method }) => {
+        if (method === 'POST') return { status: 200, headers: {}, data: { data: { code: 'ok', msg: '签到成功' } } }
+        return { status: 200, headers: {}, data: { data: { checked_in: false, date: today } } }
+    }))
+    await assert.rejects(
+        () => client.execute({ beforePost: async () => { reservations++ } }),
+        (error) => error.code === 'UNCONFIRMED' && /回查未确认/.test(error.message)
+    )
+    assert.equal(reservations, 1)
+})
+
+test('BBXY never retries the final write when its token is rejected', async () => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
+    const token = 'existing-session-token.'.repeat(3)
+    let writes = 0
+    const client = new BbxyClient({ account: 'member@example.com', password: token }, transport(async ({ method }) => {
+        if (method === 'POST') {
+            writes++
+            return { status: 401, headers: {}, data: { message: 'expired' } }
+        }
+        return { status: 200, headers: {}, data: { data: { checked_in: false, date: today } } }
+    }))
+    await assert.rejects(
+        () => client.execute({ beforePost: async () => {} }),
+        (error) => error.code === 'SESSION_EXPIRED' && error.httpStatus === 401
+    )
+    assert.equal(writes, 1)
+})
+
+test('BBXY accepts a confirmed readback when the write response shape changes', async () => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
+    const token = 'existing-session-token.'.repeat(3)
+    let stateReads = 0
+    const client = new BbxyClient({ account: 'member@example.com', password: token }, transport(async ({ method }) => {
+        if (method === 'POST') return { status: 200, headers: {}, data: { data: { status: 'success' } } }
+        return { status: 200, headers: {}, data: { data: { checked_in: stateReads++ > 0, date: today } } }
+    }))
+    const result = await client.execute({ beforePost: async () => {} })
+    assert.equal(result.status, 'success')
+    assert.equal(result.message, '百变小樱签到状态已通过回查确认')
+    assert.equal(stateReads, 2)
+})
+
+test('BBXY does not expose a token reflected by the upstream response', async () => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
+    const token = 'reflected-session-token.'.repeat(3)
+    let stateReads = 0
+    const client = new BbxyClient({ account: 'member@example.com', password: token }, transport(async ({ method }) => {
+        if (method === 'POST') return { status: 200, headers: { location: `/user?token=${token}`, 'content-type': token }, data: { msg: token, message: token, data: { code: 'ok', msg: token } } }
+        return { status: 200, headers: {}, data: { data: { checked_in: stateReads++ > 0, date: today } } }
+    }))
+    const result = await client.execute({ beforePost: async () => {} })
+    assert.equal(result.message, '百变小樱签到成功')
+    assert.deepEqual(client.submissionTrace.response.body.kind, 'omitted')
+    assert.equal(client.submissionTrace.response.location, null)
+    assert.equal(client.submissionTrace.response.contentType, null)
+    assert.equal(JSON.stringify({ result, diagnostics: client.diagnostics, submissionTrace: client.submissionTrace }).includes(token), false)
+})
+
 test('VR Play reserves AJAX check-in once, submits the page nonce and confirms by readback', async () => {
     const unsignedBalance = '<script>window.loginRoute="/user-sign"</script><a class="initiate-checkin" form-action="user_checkin" form-data="{&quot;_wpnonce&quot;:&quot;nonce123&quot;}" ed-text="今日已签到">签到</a><div class="flex jsb"><span class="font-bold c-yellow em12">123</span></div>'
     const signedBalance = '<span>今日已签到</span><div class="flex jsb"><span class="font-bold c-yellow em12">128</span></div>'
@@ -316,6 +446,66 @@ test('password-only HTTPS provider does not require FNAT insecure-login consent'
     assert.equal(state.config.authMode, 'password')
     assert.equal(state.config.allowInsecureLogin, false)
     assert.equal(state.config.credentialsReady, true)
+})
+
+test('BBXY stores a token without exposing it and clears the legacy login password', async (t) => {
+    const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'game-req-bbxy-token-'))
+    t.after(() => fs.rm(dataDir, { recursive: true, force: true }))
+    const siteDir = path.join(dataDir, 'bbxy')
+    await fs.mkdir(siteDir, { recursive: true })
+    await fs.writeFile(path.join(siteDir, 'config.json'), JSON.stringify({
+        enabled: true,
+        time: '08:00',
+        scheduleMode: 'fixed',
+        randomStart: '08:00',
+        randomEnd: '10:00',
+        account: 'member@example.com',
+        authMode: 'password',
+        password: 'legacy-login-password',
+        activatedAt: '2026-12-01T00:00:00.000Z',
+        credentialsUpdatedAt: '2026-12-01T00:00:00.000Z'
+    }))
+    const seenTokens = []
+    const site = { id: 'bbxy', name: '百变小樱', url: 'https://bbxy.buzz', requiresFingerprint: false, supportsPassword: true, passwordOnly: true, requiresInsecureLogin: false, credentialName: 'Token', credentialFormat: 'bbxy-token-v1', parsePassword: parseBbxyToken }
+    const options = {
+        dataDir,
+        site,
+        clientFactory: (config) => ({
+            close() {},
+            inspect: async () => {
+                seenTokens.push(config.password)
+                return { account: config.account, signed: false, counters: null }
+            }
+        })
+    }
+    const service = await new CheckinService(options).init()
+    const migrated = JSON.parse(await fs.readFile(service.configFile, 'utf8'))
+    assert.equal(migrated.password, '')
+    assert.equal(migrated.credentialFormat, 'bbxy-token-v1')
+    assert.equal(migrated.enabled, false)
+    assert.equal(migrated.activatedAt, null)
+    assert.equal(migrated.credentialsUpdatedAt, null)
+    assert.equal((await service.state()).config.credentialsReady, false)
+    await assert.rejects(
+        () => service.saveConfig({ enabled: true, account: 'member@example.com', password: 'Bearer invalid-token-value', scheduleMode: 'fixed', time: '08:00' }),
+        { code: 'TOKEN_INVALID' }
+    )
+    const token = 'configured-session-token.'.repeat(3)
+    const state = await service.saveConfig({ enabled: true, account: 'member@example.com', password: `  ${token}  `, scheduleMode: 'fixed', time: '08:00' })
+    assert.equal(state.config.hasPassword, true)
+    assert.equal(state.config.credentialsReady, true)
+    assert.doesNotMatch(JSON.stringify(state), /configured-session-token/)
+    await service.inspect()
+    const preserved = await service.saveConfig({ enabled: true, account: 'member@example.com', password: '', scheduleMode: 'fixed', time: '08:00' })
+    assert.equal(preserved.config.hasPassword, true)
+    await service.inspect()
+    await assert.rejects(
+        () => service.saveConfig({ enabled: true, account: 'another@example.com', password: '', scheduleMode: 'fixed', time: '08:00' }),
+        /重新填写Token/
+    )
+    const restarted = await new CheckinService(options).init()
+    await restarted.inspect()
+    assert.deepEqual(seenTokens, [token, token, token])
 })
 
 test('VRMOO maps a token endpoint 403 to an actionable login diagnostic', async () => {

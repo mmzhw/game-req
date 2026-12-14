@@ -17,8 +17,9 @@
         "type-check": "vue-tsc --noEmit -p tsconfig.app.json --composite false && tsc --noEmit -p tsconfig.node.json --composite false",
         "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix --ignore-path .gitignore",
         "format": "prettier --write src/ && prettier --write server/",
-        "test": "node --test server/games.test.js server/items.test.js server/admin/*.test.js server/checkin/*.test.js server/update/*.test.js",
-        "checkin:test": "node --test server/checkin/*.test.js",
+        "test": "node --test chrome-extension/*.test.js server/games.test.js server/items.test.js server/admin/*.test.js server/checkin/*.test.js server/update/*.test.js",
+        "checkin:test": "node --test chrome-extension/*.test.js server/checkin/*.test.js",
+        "extension:test": "node --test chrome-extension/*.test.js",
         "update:test": "node --test server/update/*.test.js"
     },
     "dependencies": {

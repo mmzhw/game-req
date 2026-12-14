@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>签到凭据助手</title>
+    <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+    <header>
+        <div>
+            <h1>签到凭据助手</h1>
+            <p id="version"></p>
+        </div>
+        <span class="status-dot" aria-hidden="true"></span>
+    </header>
+    <main>
+        <section>
+            <h2>当前页面</h2>
+            <p id="current-origin" class="origin">正在读取…</p>
+            <p id="current-status" class="hint" role="status"></p>
+            <button id="authorize" type="button" disabled>授权当前页面</button>
+        </section>
+        <section>
+            <h2>已授权来源</h2>
+            <ul id="origin-list"></ul>
+            <p id="empty" class="hint">暂无授权来源</p>
+        </section>
+    </main>
+    <script type="module" src="options.js"></script>
+</body>
+</html>

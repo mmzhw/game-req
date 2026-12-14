@@ -1,0 +1,36 @@
+{
+    "manifest_version": 3,
+    "name": "游戏工具箱签到凭据助手",
+    "version": "1.0.0",
+    "description": "为游戏工具箱读取受支持签到站点的 Cookie 或登录 Token。",
+    "minimum_chrome_version": "102",
+    "permissions": [
+        "activeTab",
+        "cookies",
+        "scripting",
+        "storage"
+    ],
+    "host_permissions": [
+        "https://laowang.vip/*",
+        "https://xsijishe.net/*",
+        "https://www.wnflb2023.com/*",
+        "https://www.vrwanba.com/*",
+        "https://bbxy.buzz/*"
+    ],
+    "optional_host_permissions": [
+        "http://*/*",
+        "https://*/*"
+    ],
+    "background": {
+        "service_worker": "service-worker.js",
+        "type": "module"
+    },
+    "action": {
+        "default_title": "签到凭据助手",
+        "default_popup": "options.html"
+    },
+    "incognito": "not_allowed",
+    "content_security_policy": {
+        "extension_pages": "script-src 'self'; object-src 'self'"
+    }
+}

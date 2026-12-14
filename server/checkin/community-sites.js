@@ -9,6 +9,7 @@ export const XSIJISHE_SITE = 'https://xsijishe.net'
 export const WNFLB_SITE = 'https://www.wnflb2023.com'
 export const VRMOO_SITE = 'https://www.vrmoo.net'
 export const VRWANBA_SITE = 'https://www.vrwanba.com'
+export const BBXY_SITE = 'https://bbxy.buzz'
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36'
 const XSIJISHE_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36'
@@ -214,12 +215,15 @@ class SiteClient {
         const url = new URL(path, this.site)
         this.submissionTrace = { request: { method, url: url.origin + url.pathname, contentType, fields } }
     }
-    finishTrace(response) {
+    finishTrace(response, { sensitive = false } = {}) {
+        const body = sensitive
+            ? { bytes: Buffer.byteLength(typeof response.data === 'string' ? response.data : JSON.stringify(response.data ?? '')), kind: 'omitted' }
+            : responseBody(response.data)
         this.submissionTrace.response = {
             status: response.status,
-            location: response.headers?.location || null,
-            contentType: response.headers?.['content-type'] || null,
-            body: responseBody(response.data)
+            location: sensitive ? null : response.headers?.location || null,
+            contentType: sensitive ? null : response.headers?.['content-type'] || null,
+            body
         }
     }
 }
@@ -404,6 +408,85 @@ export class VrmooClient extends SiteClient {
         if (!after.signed) throw new CheckinError('UNCONFIRMED', 'VR魔趣网签到请求已发送，但回查未确认成功')
         const reward = Number.isFinite(after.mission.credit) ? `，获得 ${after.mission.credit} 积分` : ''
         return { status: 'success', message: `VR魔趣网签到成功${reward}`, checkinPosts: 1 }
+    }
+}
+
+function bbxyData(response) {
+    const data = response?.data?.data
+    return data && typeof data === 'object' ? data : null
+}
+
+function validBbxyToken(value) {
+    return typeof value === 'string' && value.length >= 20 && value.length <= 8192 && !/[\s\r\n]/.test(value)
+}
+
+function bbxyRewardMessage(value) {
+    if (typeof value !== 'string') return ''
+    const reward = value.match(/(?:获得|奖励)\s*(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b/i)
+    return reward ? `百变小樱签到成功，获得 ${reward[1]} ${reward[2].toUpperCase()} 流量` : ''
+}
+
+export function parseBbxyToken(value) {
+    const token = typeof value === 'string' ? value.trim() : ''
+    if (!validBbxyToken(token)) throw new CheckinError('TOKEN_INVALID', '百变小樱 Token 格式不正确')
+    return token
+}
+
+export class BbxyClient extends SiteClient {
+    constructor(config, transport = axios) {
+        super(config, { site: BBXY_SITE, transport })
+        this.token = parseBbxyToken(config.password)
+    }
+    async api(method, path, { body, stage } = {}) {
+        try {
+            return await this.step(stage, () => this.request(method, path, {
+                body,
+                headers: {
+                    Accept: 'application/json',
+                    Authorization: this.token,
+                    'Content-Language': 'zh-CN',
+                    ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
+                },
+                referer: BBXY_SITE + '/user'
+            }))
+        } catch (error) {
+            const expired = error instanceof CheckinError && error.code === 'HTTP_ERROR' && [401, 403].includes(error.httpStatus)
+            if (!expired) throw error
+            const rejected = new CheckinError('SESSION_EXPIRED', '百变小樱 Token 已失效，请重新获取并保存')
+            rejected.httpStatus = error.httpStatus
+            rejected.inspectionDiagnostic = error.inspectionDiagnostic
+            throw rejected
+        }
+    }
+    async state() {
+        const response = await this.api('GET', '/api/v1/bbxy/checkin', { stage: '读取百变小樱签到状态' })
+        const data = bbxyData(response)
+        const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
+        if (typeof data?.checked_in !== 'boolean' || data.date !== today) throw new CheckinError('UNKNOWN_STATE', '未能确认百变小樱今日签到状态')
+        return { account: this.config.account, signed: data.checked_in, counters: null }
+    }
+    async inspect() {
+        return this.state()
+    }
+    async execute({ beforePost }) {
+        const before = await this.state()
+        if (before.signed) return { status: 'skipped', message: '百变小樱今日已签到', checkinPosts: 0 }
+        await beforePost()
+        this.reserveTrace('POST', '/api/v1/bbxy/checkin', 'application/json', [])
+        const submitted = await this.api('POST', '/api/v1/bbxy/checkin', { body: {}, stage: '提交百变小樱签到' })
+        this.finishTrace(submitted, { sensitive: true })
+        const result = bbxyData(submitted)
+        const code = typeof result?.code === 'string' ? result.code : ''
+        const rewardMessage = bbxyRewardMessage(result?.msg)
+        const after = await this.state()
+        if (!after.signed) {
+            if (!['ok', 'already'].includes(code)) throw new CheckinError('UNCONFIRMED', '百变小樱签到结果未确认')
+            throw new CheckinError('UNCONFIRMED', '百变小樱签到请求已发送，但回查未确认成功')
+        }
+        const confirmedMessage = ['ok', 'already'].includes(code)
+            ? rewardMessage || (code === 'already' ? '百变小樱今日已签到' : '百变小樱签到成功')
+            : '百变小樱签到状态已通过回查确认'
+        return { status: 'success', message: confirmedMessage, checkinPosts: 1 }
     }
 }
 

@@ -1,6 +1,6 @@
 # 游戏工具箱
 
-一个可自托管的后台工具，包含游戏请求管理、物品目录、存档编辑和每日签到。生产环境由同一个 Node.js 服务提供静态页面、API、WebSocket 和后台调度，无需单独部署数据库、Redis 或 QD 签到服务。
+一个可自托管的后台工具，包含游戏请求管理、物品目录、存档编辑和每日签到。生产环境由同一个 Node.js 服务提供静态页面、API、WebSocket 和后台调度，无需单独部署数据库、Redis 或外部签到服务。
 
 ## 功能
 
@@ -9,7 +9,7 @@
 | 游戏控制台 | 管理游戏及请求模板、提交游戏后台请求、按游戏和日期查看批次与逐条发送结果。仅用于有权限操作的服务。 |
 | 物品目录 | 查询、定位、编辑物品，支持批量导入预览与确认。首次启动会读取内置目录。 |
 | 存档编辑 | 支持《大侠立志传》和《下一站江湖 2》存档；修改前请保留原始存档。 |
-| 每日签到 | 支持老王论坛、FNAT、司机社、万能福利吧、VR魔趣网和 VR玩吧。各站点可独立配置认证、时间与代理；可在后台配置 [签到失败邮件通知](server/checkin/README.md#签到失败邮件通知)。 |
+| 每日签到 | 支持老王论坛、FNAT、司机社、万能福利吧、VR魔趣网、百变小樱和 VR玩吧。各站点可独立配置认证、时间与代理；可在后台配置 [签到失败邮件通知](server/checkin/README.md#签到失败邮件通知)。 |
 | 后台维护 | 单管理员初始化、登录与会话管理；Docker 部署另支持网页更新和重启。 |
 
 ## 技术栈与开源组件
@@ -36,7 +36,8 @@
 | 路径 | 用途 |
 | --- | --- |
 | `src/` | Vue 页面、组件、路由和后台 API 客户端。 |
-| `index.html`、`checkin-cookie.html` | 主应用和获取 Cookie 的独立弹窗入口。 |
+| `index.html`、`checkin-credential.html` | 主应用和从浏览器获取 Cookie/Token 的通用凭据助手入口。 |
+| `chrome-extension/` | 第一方 Chrome Manifest V3 签到凭据助手，可直接以未打包扩展加载。 |
 | `public/items/`、`public/db1_parsed.json` | 内置物品目录和存档编辑器读取的数据。 |
 | `node/` | 生成 db1_parsed.json 的源数据和脚本，不参与服务启动。 |
 | `server/` | Koa 入口、游戏与物品模块，以及 admin、checkin、update 子模块。 |
@@ -121,7 +122,7 @@ npx --yes pnpm@10.28.0 run build-only
 npx --yes pnpm@10.28.0 run package:update
 ~~~
 
-- `test` 使用模拟网络和临时数据，覆盖管理员认证、游戏、物品、签到和更新包。不需要真实站点账号。可用 `checkin:test`、`update:test` 分开验证。
+- `test` 使用模拟网络和临时数据，覆盖管理员认证、游戏、物品、签到、第一方 Chrome 扩展和更新包。不需要真实站点账号。可用 `checkin:test`、`extension:test`、`update:test` 分开验证。
 - `build-only` 生成两个 HTML 入口及静态资源；`package:update` 生成 `server/dist.zip`（仅前端）和 `server/release.zip`（前端、Node 服务端和依赖清单）。`build` 是正式发版命令，会先修改 package.json 的版本号。
 | 变更范围 | 更新方式 |
 | --- | --- |

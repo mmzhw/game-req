@@ -33,7 +33,7 @@
                             <h2>{{ siteName }}</h2>
                             <a :href="signPage" target="_blank" rel="noreferrer">打开站点 ↗</a>
                         </div>
-                        <el-tag effect="plain">{{ usesPassword ? '账号密码登录' : 'Cookie 登录' }}</el-tag>
+                        <el-tag effect="plain">{{ authLabel }}</el-tag>
                     </div>
                 </template>
                 <el-form label-position="top" @submit.prevent="save">
@@ -65,20 +65,27 @@
                     </el-form-item>
                     <el-form-item v-if="!usesPassword">
                         <template #label>
-                            <div class="cookie-label">
+                            <div class="credential-label">
                                 <span>Cookie <el-tag v-if="state?.config.hasCookie" size="small" type="success">已保存</el-tag></span>
-                                <button type="button" class="cookie-button" @click="requestCookie">从浏览器获取</button>
+                                <button v-if="canRequestCredential" type="button" class="credential-button" @click="requestCredential">从浏览器获取</button>
                             </div>
                         </template>
                         <el-input v-model="form.cookie" type="password" show-password autocomplete="off" :placeholder="state?.config.hasCookie ? '已保存登录信息，留空会保留；更新时重新获取或粘贴' : '从浏览器获取，或粘贴完整 Cookie'" />
                         <p class="field-help">先在同一浏览器登录{{ siteName }}，再获取 Cookie，最后点击“保存配置”。</p>
-                        <el-button link type="primary" @click="helperDialog = true">获取插件没有反应？查看设置方法</el-button>
+                        <el-button v-if="canRequestCredential" link type="primary" @click="helperDialog = true">凭据助手没有反应？查看设置方法</el-button>
                         <p class="field-help" v-if="state?.config.credentialsUpdatedAt">上次更新：{{ formatTime(state.config.credentialsUpdatedAt) }}</p>
                     </el-form-item>
                     <template v-if="usesPassword">
-                        <el-form-item :label="`${siteName}登录密码`">
-                            <el-input v-model="form.password" type="password" show-password autocomplete="new-password" :placeholder="state?.config.hasPassword ? '密码已保存，留空会保留' : `输入${siteName}登录密码`" />
-                            <p class="field-help">密码只保存在后台签到数据目录，状态接口和执行记录不会返回原文。</p>
+                        <el-form-item>
+                            <template #label>
+                                <div class="credential-label">
+                                    <span>{{ credentialLabel }} <el-tag v-if="state?.config.hasPassword" size="small" type="success">已保存</el-tag></span>
+                                    <button v-if="canRequestCredential" type="button" class="credential-button" @click="requestCredential">从浏览器获取</button>
+                                </div>
+                            </template>
+                            <el-input v-model="form.password" type="password" show-password autocomplete="new-password" :placeholder="state?.config.hasPassword ? credentialSavedPlaceholder : credentialPlaceholder" />
+                            <p class="field-help">{{ credentialHelp }}</p>
+                            <el-button v-if="canRequestCredential" link type="primary" @click="helperDialog = true">凭据助手没有反应？查看设置方法</el-button>
                         </el-form-item>
                         <template v-if="requiresInsecureLogin">
                             <el-alert title="本项目的 FNAT 自动登录会通过 HTTP 提交账号密码，可能被网络中间方读取。" type="warning" :closable="false" show-icon class="login-warning" />
@@ -185,15 +192,15 @@
             </template>
         </ScrollDialog>
 
-        <ScrollDialog v-if="!usesPassword" v-model="helperDialog" title="使用现有获取 Cookie 插件" width="min(560px, 92vw)">
+        <ScrollDialog v-if="canRequestCredential" v-model="helperDialog" title="使用签到凭据助手" width="min(560px, 92vw)">
             <ol class="helper-steps">
-                <li>在 Chrome 中右键你现有的“获取 Cookies”插件，打开“选项”。</li>
-                <li>
-                    在“需要加载插件的域名或 IP 地址”中另起一行，加入当前页面地址：<code>{{ localOrigin }}</code>
-                </li>
-                <li>保留原有地址，点击 Save，再打开获取窗口。</li>
-                <li>在同一浏览器登录{{ siteName }}后，点击“从浏览器获取”，在新窗口点击“获取 Cookie”并确认，最后回到这里保存配置。</li>
+                <li>在 Chrome 扩展管理页打开开发者模式，加载仓库中的 <code>chrome-extension</code> 目录。</li>
+                <li>保持当前页面打开，点击浏览器工具栏中的“签到凭据助手”，授权当前来源：<code>{{ localOrigin }}</code></li>
+                <li>在同一浏览器登录{{ siteName }}。</li>
+                <li v-if="provider === 'bbxy'">百变小樱使用会话存储登录时，需要保留实际登录标签页。</li>
+                <li>返回本页点击“从浏览器获取”，在新窗口中确认获取{{ browserCredentialName }}，最后点击“保存配置”。</li>
             </ol>
+            <p v-if="requiresFingerprint" class="field-help">老王论坛首次配置仍需在“网络与首次配置”中手工填写 32 位站点浏览器标识，更新 Cookie 时会保留已有值。</p>
             <template #footer><el-button type="primary" @click="helperDialog = false">知道了</el-button></template>
         </ScrollDialog>
     </div>
@@ -215,28 +222,39 @@ type DiagnosticStep = { name: string; startedAt: string; durationMs: number; out
 type RunRecord = { attemptId: string; attemptNumber: number; date: string; account: string; source: string; status: string; message: string; startedAt: string; finishedAt?: string; durationMs?: number; checkinPosts: number; responseStatus?: number | null; submissionTrace?: SubmissionTrace; code?: string; network?: 'direct' | 'proxy'; diagnostics?: DiagnosticStep[]; before?: Counters; after?: Counters }
 type ScheduleMode = 'fixed' | 'random'
 type CheckinState = { config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; account: string; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string }; runtime: { running: boolean; serverTime: string; nextRunAt: string | null; todayClaimed: boolean; retryAvailable?: boolean; nextIsRetry?: boolean }; records: RunRecord[]; lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] } }
-type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'vrwanba'
-type ProviderConfig = { name: string; page: string; passwordOnly?: boolean; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; accountLabel?: string; accountPlaceholder?: string; accountHelp?: string; cookieCheck?: (data: Record<string, unknown>) => boolean }
+type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'bbxy' | 'vrwanba'
+type BrowserCredentialKind = 'cookie' | 'token'
+type CookieEntry = { name: string; value: string }
+type ProviderConfig = { name: string; page: string; passwordOnly?: boolean; browserCredential?: BrowserCredentialKind; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; authLabel?: string; accountLabel?: string; accountPlaceholder?: string; accountHelp?: string; credentialLabel?: string; credentialPlaceholder?: string; credentialHelp?: string; cookieCheck?: (data: Record<string, unknown>) => boolean }
 const providers: Record<Provider, ProviderConfig> = {
-    laowang: { name: '老王论坛', page: 'https://laowang.vip/plugin.php?id=k_misign:sign', requiresFingerprint: true, cookieCheck: (data) => !!data.X9wU_2132_auth && !!data.X9wU_2132_saltkey },
+    laowang: { name: '老王论坛', page: 'https://laowang.vip/plugin.php?id=k_misign:sign', browserCredential: 'cookie', requiresFingerprint: true, cookieCheck: (data) => !!data.X9wU_2132_auth && !!data.X9wU_2132_saltkey },
     fnat: { name: 'FNAT', page: 'https://frp.fnat.cc/console/Sign', passwordOnly: true, requiresInsecureLogin: true },
-    xsijishe: { name: '司机社', page: 'https://xsijishe.net/k_misign-sign.html', cookieCheck: (data) => !!data.SgL6_2132_auth && !!data.SgL6_2132_saltkey },
-    wnflb: { name: '万能福利吧', page: 'https://www.wnflb2023.com/plugin.php?id=fx_checkin:list', cookieCheck: (data) => Object.keys(data).some((key) => key.endsWith('_auth') && !!data[key.slice(0, -5) + '_saltkey']) },
+    xsijishe: { name: '司机社', page: 'https://xsijishe.net/k_misign-sign.html', browserCredential: 'cookie', cookieCheck: (data) => !!data.SgL6_2132_auth && !!data.SgL6_2132_saltkey },
+    wnflb: { name: '万能福利吧', page: 'https://www.wnflb2023.com/plugin.php?id=fx_checkin:list', browserCredential: 'cookie', cookieCheck: (data) => Object.keys(data).some((key) => key.endsWith('_auth') && !!data[key.slice(0, -5) + '_saltkey']) },
     vrmoo: { name: 'VR魔趣网', page: 'https://www.vrmoo.net', passwordOnly: true, accountLabel: '登录邮箱', accountPlaceholder: '填写 VR魔趣网登录邮箱', accountHelp: '必须填写站点登录邮箱，不是昵称或论坛用户名。' },
-    vrwanba: { name: 'VR玩吧', page: 'https://www.vrwanba.com', cookieCheck: (data) => Object.keys(data).some((key) => key.startsWith('wordpress_logged_in_')) }
+    bbxy: { name: '百变小樱', page: 'https://bbxy.buzz/user', passwordOnly: true, browserCredential: 'token', authLabel: 'Token 登录', accountLabel: '账号标识', accountPlaceholder: '填写邮箱或昵称', accountHelp: '仅用于区分签到配置和执行记录，请保持稳定。', credentialLabel: '百变小樱 Token', credentialPlaceholder: '从浏览器获取，或粘贴登录 Token', credentialHelp: '先在同一浏览器登录百变小樱并保留登录标签页，再通过凭据助手获取；Token 也可手工粘贴。' },
+    vrwanba: { name: 'VR玩吧', page: 'https://www.vrwanba.com', browserCredential: 'cookie', cookieCheck: (data) => Object.keys(data).some((key) => key.startsWith('wordpress_logged_in_')) }
 }
 const props = withDefaults(defineProps<{ provider?: Provider }>(), { provider: 'laowang' })
 const provider = computed(() => props.provider)
 const providerConfig = computed(() => providers[provider.value])
 const isFnat = computed(() => provider.value === 'fnat')
 const usesPassword = computed(() => providerConfig.value.passwordOnly === true)
+const browserCredentialKind = computed(() => providerConfig.value.browserCredential)
+const canRequestCredential = computed(() => !!browserCredentialKind.value)
+const browserCredentialName = computed(() => browserCredentialKind.value === 'token' ? ' Token' : ' Cookie')
 const requiresInsecureLogin = computed(() => providerConfig.value.requiresInsecureLogin === true)
 const requiresFingerprint = computed(() => providerConfig.value.requiresFingerprint === true)
 const siteName = computed(() => providerConfig.value.name)
 const signPage = computed(() => providerConfig.value.page)
+const authLabel = computed(() => providerConfig.value.authLabel || (usesPassword.value ? '账号密码登录' : 'Cookie 登录'))
 const accountLabel = computed(() => providerConfig.value.accountLabel || '站点用户名')
 const accountPlaceholder = computed(() => providerConfig.value.accountPlaceholder || (usesPassword.value ? `${siteName.value}登录账号或邮箱` : '需与 Cookie 对应的账号一致'))
 const accountHelp = computed(() => providerConfig.value.accountHelp || '')
+const credentialLabel = computed(() => providerConfig.value.credentialLabel || `${siteName.value}登录密码`)
+const credentialPlaceholder = computed(() => providerConfig.value.credentialPlaceholder || `输入${siteName.value}登录密码`)
+const credentialSavedPlaceholder = computed(() => providerConfig.value.credentialLabel ? `${credentialLabel.value}已保存，留空会保留` : '密码已保存，留空会保留')
+const credentialHelp = computed(() => providerConfig.value.credentialHelp || '密码只保存在后台签到数据目录，状态接口和执行记录不会返回原文。')
 const state = ref<CheckinState | null>(null)
 const loading = ref(true),
     refreshing = ref(false),
@@ -291,7 +309,9 @@ const diagnosticSections = computed(() => {
     return sections
 })
 let timer: ReturnType<typeof setInterval> | undefined
-let cookiePopup: Window | null = null
+let credentialPopup: Window | null = null
+const CREDENTIAL_CHANNEL = 'game-req-checkin-credential'
+const CREDENTIAL_VERSION = 1
 async function api(route: string, body?: unknown, method = 'POST') {
     const suffix = provider.value === 'laowang' ? '' : '/' + provider.value
     const response = await adminFetch('/api/checkin' + suffix + route, { method: body === undefined ? 'GET' : method, headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined, body: body === undefined ? undefined : JSON.stringify(body) })
@@ -476,41 +496,85 @@ async function run(draw = false) {
         await refresh(false, true)
     }
 }
-function requestCookie() {
-    if (cookiePopup && !cookiePopup.closed) {
-        cookiePopup.focus()
+function requestCredential() {
+    if (!canRequestCredential.value) return
+    if (credentialPopup && !credentialPopup.closed) {
+        credentialPopup.focus()
         return
     }
-    // A new top-level document does not inherit the SPA's extension click listeners.
-    const url = new URL('./checkin-cookie.html', window.location.href)
-    cookiePopup = window.open(url, '_blank', 'popup,width=540,height=280')
-    if (!cookiePopup) ElMessage.warning('获取窗口被浏览器拦截，请允许本站打开弹窗，或手动粘贴 Cookie')
+    const url = new URL('./checkin-credential.html', window.location.href)
+    credentialPopup = window.open(url, '_blank', 'popup,width=540,height=300')
+    if (!credentialPopup) ElMessage.warning('获取窗口被浏览器拦截，请允许本站打开弹窗，或手动粘贴登录凭据')
 }
-function closeCookiePopup() {
-    cookiePopup?.close()
-    cookiePopup = null
+function closeCredentialPopup() {
+    credentialPopup?.close()
+    credentialPopup = null
 }
-function receiveCookie(event: MessageEvent) {
-    if (!cookiePopup || event.source !== cookiePopup || event.origin !== localOrigin || usesPassword.value) return
-    if (event.data?.info === 'checkin-cookie-ready') {
-        cookiePopup.postMessage({ info: 'checkin-cookie-site', site: signPage.value }, localOrigin)
+function receiveCredential(event: MessageEvent) {
+    if (!credentialPopup || event.source !== credentialPopup || event.origin !== localOrigin || !canRequestCredential.value) return
+    const message = event.data
+    if (!message || message.channel !== CREDENTIAL_CHANNEL || message.version !== CREDENTIAL_VERSION) return
+    if (message.type === 'helper.ready') {
+        credentialPopup.postMessage({
+            channel: CREDENTIAL_CHANNEL,
+            version: CREDENTIAL_VERSION,
+            type: 'helper.configure',
+            provider: provider.value,
+            siteName: siteName.value,
+            credentialKind: browserCredentialKind.value
+        }, localOrigin)
         return
     }
-    if (event.data?.info !== 'checkin-cookie-result') return
-    closeCookiePopup()
-    const data = event.data.data
+    if (message.type !== 'helper.result') return
+    closeCredentialPopup()
+    const response = message.response
+    if (!response || response.channel !== CREDENTIAL_CHANNEL || response.version !== CREDENTIAL_VERSION || response.provider !== provider.value || response.type !== 'credential.result' || !/^[A-Za-z0-9_-]{16,80}$/.test(response.requestId)) {
+        ElMessage.error('凭据助手返回了不匹配的站点结果')
+        return
+    }
+    if (!response.ok) {
+        ElMessage.error(response.error?.message || '未获取到浏览器登录凭据')
+        return
+    }
+    const credential = response.credential
+    if (!credential || credential.kind !== browserCredentialKind.value) {
+        ElMessage.error('凭据助手返回了不匹配的凭据类型')
+        return
+    }
+    if (credential.kind === 'token') {
+        if (typeof credential.value !== 'string' || credential.value.length < 20 || credential.value.length > 8192 || /\s/.test(credential.value)) {
+            ElMessage.error('插件返回的 Token 格式不正确')
+            return
+        }
+        form.password = credential.value
+        ElMessage.success('已获取' + siteName.value + ' Token，请点击保存配置')
+        return
+    }
+    const entries = credential.entries
     const config = providerConfig.value
-    if (!data || typeof data !== 'object' || !config.cookieCheck?.(data as Record<string, unknown>)) {
-        ElMessage.error(`未获取到${siteName.value}的完整登录信息，请确认该站点已登录`)
-        return
-    }
-    const pairs = Object.entries(data)
-    if (!pairs.every(([key, value]) => /^[A-Za-z0-9_]+$/.test(key) && typeof value === 'string' && !/[;\r\n]/.test(value))) {
+    if (!Array.isArray(entries) || !entries.length || entries.length > 80) {
         ElMessage.error('插件返回的 Cookie 格式不正确')
         return
     }
-    form.cookie = pairs.map(([key, value]) => key + '=' + value).join('; ')
-    ElMessage.success(`已获取${siteName.value} Cookie，请点击保存配置`)
+    const seen = new Set<string>()
+    const pairs: string[] = []
+    const data: Record<string, string> = {}
+    for (const entry of entries as CookieEntry[]) {
+        if (!entry || typeof entry.name !== 'string' || typeof entry.value !== 'string' || !/^[!#$%&'*+\-.^_\x60|~0-9A-Za-z]+$/.test(entry.name) || !/^[\x20-\x3A\x3C-\x7E]*$/.test(entry.value) || seen.has(entry.name)) {
+            ElMessage.error('插件返回的 Cookie 格式不正确')
+            return
+        }
+        seen.add(entry.name)
+        data[entry.name] = entry.value
+        pairs.push(entry.name + '=' + entry.value)
+    }
+    const cookie = pairs.join('; ')
+    if (cookie.length > 32000 || !config.cookieCheck?.(data)) {
+        ElMessage.error('未获取到' + siteName.value + '的完整登录信息，请确认该站点已登录')
+        return
+    }
+    form.cookie = cookie
+    ElMessage.success('已获取' + siteName.value + ' Cookie，请点击保存配置')
 }
 watch(provider, async () => {
     historyRequest++
@@ -520,7 +584,7 @@ watch(provider, async () => {
     historyTotal.value = 0
     historyRecords.value = []
     historyError.value = ''
-    closeCookiePopup()
+    closeCredentialPopup()
     helperDialog.value = false
     state.value = null
     inspection.value = null
@@ -530,14 +594,14 @@ watch(provider, async () => {
     await refresh(true)
 })
 onMounted(async () => {
-    window.addEventListener('message', receiveCookie)
+    window.addEventListener('message', receiveCredential)
     await refresh(true)
     timer = setInterval(() => refresh(false, true), 5000)
 })
 onUnmounted(() => {
     clearInterval(timer)
-    closeCookiePopup()
-    window.removeEventListener('message', receiveCookie)
+    closeCredentialPopup()
+    window.removeEventListener('message', receiveCredential)
 })
 </script>
 
@@ -657,7 +721,7 @@ h2 {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
     gap: 14px;
 }
-.cookie-label {
+.credential-label {
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -668,7 +732,7 @@ h2 {
 :deep(.el-form-item__label) {
     width: 100%;
 }
-.cookie-button {
+.credential-button {
     border: 0;
     background: transparent;
     color: var(--ui-accent);

@@ -103,6 +103,7 @@ export class CheckinService {
             this.config.authMode = 'password'
             delete this.config.cookie
         }
+        if (site.credentialFormat) this.config.credentialFormat = site.credentialFormat
         this.passwordSession = undefined
         this.running = false
         this.timer = null
@@ -116,12 +117,20 @@ export class CheckinService {
             const saved = JSON.parse(await fs.readFile(this.configFile, 'utf8'))
             const obsoleteQdKeys = ['qdFallbackEnabled', 'qdUrl', 'qdTaskId', 'qdEmail', 'qdPassword']
             const purgeQdFallback = this.site.id === 'xsijishe' && obsoleteQdKeys.some((key) => Object.hasOwn(saved, key))
+            const resetCredential = !!this.site.credentialFormat && saved.credentialFormat !== this.site.credentialFormat
             if (purgeQdFallback) {
                 for (const key of obsoleteQdKeys) delete saved[key]
             }
+            if (resetCredential) {
+                delete saved.password
+                saved.credentialFormat = this.site.credentialFormat
+                saved.enabled = false
+                saved.activatedAt = null
+                saved.credentialsUpdatedAt = null
+            }
             this.config = { ...this.config, ...saved }
             if (this.site.passwordOnly) delete this.config.cookie
-            if (purgeQdFallback) await atomicWrite(this.configFile, this.config)
+            if (purgeQdFallback || resetCredential) await atomicWrite(this.configFile, this.config)
         } catch (error) {
             if (error.code !== 'ENOENT') throw error
         }
@@ -165,8 +174,10 @@ export class CheckinService {
             }
             if (!['http:', 'https:'].includes(url.protocol) || url.hash || url.search) throw new CheckinError('CONFIG_INVALID', '代理需使用 http:// 或 https:// 地址')
         }
+        const credentialName = this.site.credentialName || '密码'
+        const passwordModeName = this.site.credentialName ? `账号和${credentialName}认证` : '账号密码登录'
         const authMode = this.site.passwordOnly ? 'password' : this.site.supportsPassword ? String(input.authMode || this.config.authMode || 'cookie') : 'cookie'
-        if (this.site.passwordOnly && input.authMode !== undefined && input.authMode !== 'password') throw new CheckinError('CONFIG_INVALID', `${this.site.name}仅支持账号密码登录`)
+        if (this.site.passwordOnly && input.authMode !== undefined && input.authMode !== 'password') throw new CheckinError('CONFIG_INVALID', `${this.site.name}仅支持${passwordModeName}`)
         if (!['cookie', 'password'].includes(authMode)) throw new CheckinError('CONFIG_INVALID', '请选择 Cookie 或账号密码登录')
         let cookie = this.config.cookie,
             password = this.config.password,
@@ -175,10 +186,13 @@ export class CheckinService {
         const newPassword = this.site.supportsPassword && typeof input.password === 'string' && input.password
         if (newCookie) cookie = [...this.site.parseCookie(newCookie)].map(([key, value]) => key + '=' + value).join('; ')
         if (newPassword) {
-            if (input.password.length > 256 || /[\r\n]/.test(input.password)) throw new CheckinError('CONFIG_INVALID', `${this.site.name}密码格式不正确`)
-            password = input.password
+            if (this.site.parsePassword) password = this.site.parsePassword(input.password)
+            else {
+                if (input.password.length > 256 || /[\r\n]/.test(input.password)) throw new CheckinError('CONFIG_INVALID', `${this.site.name}${credentialName}格式不正确`)
+                password = input.password
+            }
         }
-        if (authMode === 'password' && account !== this.config.account && !newPassword) throw new CheckinError('CONFIG_INVALID', '切换账号时请重新填写密码')
+        if (authMode === 'password' && account !== this.config.account && !newPassword) throw new CheckinError('CONFIG_INVALID', `切换账号时请重新填写${credentialName}`)
         if (input.fingerprint !== undefined) {
             if (!/^[a-f0-9]{32}$/i.test(input.fingerprint)) throw new CheckinError('CONFIG_INVALID', '浏览器标识格式不正确')
             fingerprint = input.fingerprint
@@ -186,7 +200,7 @@ export class CheckinService {
         const requiresInsecureLogin = this.site.supportsPassword && this.site.requiresInsecureLogin !== false
         const allowInsecureLogin = requiresInsecureLogin && authMode === 'password' ? input.allowInsecureLogin === true : false
         const credentialsReady = authMode === 'password' ? !!password && (!requiresInsecureLogin || allowInsecureLogin) : !!cookie && (!this.site.requiresFingerprint || !!fingerprint)
-        if (input.enabled && !credentialsReady) throw new CheckinError('CONFIG_INVALID', authMode === 'password' ? `请填写${this.site.name}密码${requiresInsecureLogin ? '并确认 HTTP 登录风险' : ''}` : '请先保存完整的登录信息')
+        if (input.enabled && !credentialsReady) throw new CheckinError('CONFIG_INVALID', authMode === 'password' ? `请填写${this.site.name}${credentialName}${requiresInsecureLogin ? '并确认 HTTP 登录风险' : ''}` : '请先保存完整的登录信息')
         const now = this.clock().toISOString()
         const scheduleChanged = scheduleMode !== this.config.scheduleMode || (scheduleMode === 'fixed' ? input.time !== this.config.time : randomStart !== this.config.randomStart || randomEnd !== this.config.randomEnd)
         const newActivation = input.enabled && (!this.config.enabled || scheduleChanged || account !== this.config.account)
@@ -340,7 +354,11 @@ export class CheckinService {
     async inspect() {
         if (this.running) throw new CheckinError('BUSY', '正在签到，请稍后检查登录态')
         const config = this.config
-        if (this.site.passwordOnly && !this.credentialsReady(config)) throw new CheckinError('CONFIG_INVALID', '请先保存完整的账号密码配置')
+        if (this.site.passwordOnly && !this.credentialsReady(config)) {
+            const credentialName = this.site.credentialName || '密码'
+            const credentialConfigName = this.site.credentialName ? `账号和${credentialName}` : '账号密码'
+            throw new CheckinError('CONFIG_INVALID', `请先保存完整的${credentialConfigName}配置`)
+        }
         const controller = new AbortController()
         const client = this.clientFactory({ ...config, signal: controller.signal }, this.passwordSession)
         try {

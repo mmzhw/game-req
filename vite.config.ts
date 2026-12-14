@@ -26,7 +26,7 @@ export default defineConfig(() => {
             rollupOptions: {
                 input: {
                     main: fileURLToPath(new URL('./index.html', import.meta.url)),
-                    checkinCookie: fileURLToPath(new URL('./checkin-cookie.html', import.meta.url))
+                    checkinCredential: fileURLToPath(new URL('./checkin-credential.html', import.meta.url))
                 },
                 output: { onlyExplicitManualChunks: true }
             }

@@ -77,6 +77,13 @@ const router = createRouter({
             meta: { title: 'VR魔趣网签到', breadcrumbParent: 'checkin' }
         },
         {
+            path: '/checkin/bbxy',
+            name: 'checkin-bbxy',
+            component: () => import('@/views/CheckinConfig.vue'),
+            props: { provider: 'bbxy' },
+            meta: { title: '百变小樱签到', breadcrumbParent: 'checkin' }
+        },
+        {
             path: '/checkin/vrwanba',
             name: 'checkin-vrwanba',
             component: () => import('@/views/CheckinConfig.vue'),

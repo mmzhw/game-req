@@ -14,15 +14,18 @@ import { CheckinHistory } from './checkin/history.js'
 import { CheckinMail, registerCheckinMailRoutes } from './checkin/mail.js'
 import { FnatClient, FNAT_SITE } from './checkin/fnat.js'
 import {
+    BbxyClient,
     VrmooClient,
     VrwanbaClient,
     WnflbClient,
     XsijisheClient,
+    BBXY_SITE,
     VRMOO_SITE,
     VRWANBA_SITE,
     WNFLB_SITE,
     XSIJISHE_SITE,
     parseVrwanbaCookie,
+    parseBbxyToken,
     parseWnflbCookie,
     parseXsijisheCookie
 } from './checkin/community-sites.js'
@@ -71,6 +74,10 @@ const checkinSites = [
     {
         site: { id: 'vrmoo', name: 'VR魔趣网', url: VRMOO_SITE, requiresFingerprint: false, supportsPassword: true, passwordOnly: true, requiresInsecureLogin: false },
         clientFactory: (config) => new VrmooClient(config)
+    },
+    {
+        site: { id: 'bbxy', name: '百变小樱', url: BBXY_SITE, requiresFingerprint: false, supportsPassword: true, passwordOnly: true, requiresInsecureLogin: false, credentialName: 'Token', credentialFormat: 'bbxy-token-v1', parsePassword: parseBbxyToken },
+        clientFactory: (config) => new BbxyClient(config)
     },
     {
         site: { id: 'vrwanba', name: 'VR玩吧', url: VRWANBA_SITE, requiresFingerprint: false, parseCookie: parseVrwanbaCookie },
