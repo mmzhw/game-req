@@ -37,10 +37,11 @@ const router = createRouter({
             meta: { title: '每日签到' }
         },
         {
-            path: '/checkin/mail',
-            name: 'checkin-mail',
-            component: () => import('@/views/CheckinMail.vue'),
-            meta: { title: '邮件通知', breadcrumbParent: 'checkin' }
+            path: '/checkin/notifications',
+            alias: '/checkin/mail',
+            name: 'checkin-notifications',
+            component: () => import('@/views/CheckinNotifications.vue'),
+            meta: { title: '消息通知', breadcrumbParent: 'checkin' }
         },
         {
             path: '/checkin/laowang',

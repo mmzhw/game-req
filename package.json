@@ -1,6 +1,6 @@
 {
     "name": "vite-project",
-    "version": "3.7.3",
+    "version": "3.7.8",
     "private": true,
     "type": "module",
     "packageManager": "pnpm@10.28.0",

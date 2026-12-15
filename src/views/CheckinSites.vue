@@ -1,7 +1,7 @@
 <template>
     <main class="sites-page business-panel">
         <header class="page-header">
-            <el-button tag="a" :href="mailHref" :icon="Message">邮件通知</el-button>
+            <el-button tag="a" :href="notificationsHref" :icon="Message">消息通知</el-button>
             <el-button :icon="Refresh" :loading="loading" @click="loadSites">刷新状态</el-button>
         </header>
         <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
@@ -33,7 +33,7 @@ type Site = { id: string; name: string; site: string; enabled: boolean; running:
 const sites = ref<(Site & { hostname: string })[]>([])
 const loading = ref(false)
 const error = ref('')
-const mailHref = useRouter().resolve({ name: 'checkin-mail' }).href
+const notificationsHref = useRouter().resolve({ name: 'checkin-notifications' }).href
 const formatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 const formatNext = (value: string | null) => (value ? formatter.format(new Date(value)) : '未安排')
 async function loadSites() {

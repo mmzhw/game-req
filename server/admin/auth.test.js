@@ -76,6 +76,9 @@ test('first setup, authorization, persistent login, password reset and logout th
     assert.equal((await request(base, '/api/games/smoke/send-history')).status, 401)
     assert.equal((await request(base, '/api/checkin/mail')).status, 401)
     assert.equal((await request(base, '/api/checkin/mail/test', { body: {} })).status, 401)
+    const wechatRoute = '/api/checkin/wechat'
+    assert.equal((await request(base, wechatRoute)).status, 401)
+    assert.equal((await request(base, wechatRoute + '/test', { body: {} })).status, 401)
     assert.equal((await request(base, '/assets/%67ame-options-fixture.js')).status, 401)
     assert.equal((await request(base, '/uploadServer', { body: {} })).status, 401)
     const credentials = { username, password }
@@ -101,6 +104,13 @@ test('first setup, authorization, persistent login, password reset and logout th
     const savedMail = await request(base, mailRoute, { cookie, body: mailConfig })
     assert.equal(savedMail.status, 200)
     assert.doesNotMatch(await savedMail.text(), /test-only-smtp-authorization/)
+    const wechatConfig = { enabled: true, provider: 'serverchan', token: 'SCTtestOnlyKey' }
+    assert.equal((await request(base, wechatRoute, { cookie, body: wechatConfig, csrf: false })).status, 403)
+    assert.equal((await request(base, wechatRoute + '/test', { cookie, body: {}, crossSite: true })).status, 403)
+    assert.equal((await request(base, wechatRoute + '/test', { cookie, body: {} })).status, 400)
+    const wechat = await request(base, wechatRoute, { cookie, body: wechatConfig })
+    assert.equal(wechat.status, 200)
+    assert.doesNotMatch(await wechat.text(), /SCTtestOnlyKey|"secret"|"token"/)
     const socketUrl = base.replace('http:', 'ws:') + '/ws'
     const rejected = new WebSocket(socketUrl, { origin: 'http://foreign.invalid', headers: { Cookie: cookie } })
     await assert.rejects(once(rejected, 'open'), /403/)
@@ -134,6 +144,9 @@ test('first setup, authorization, persistent login, password reset and logout th
     assert.equal(mailState.config.toAddress, mailConfig.toAddress)
     assert.equal(mailState.config.hasPassword, true)
     assert.equal(Object.hasOwn(mailState.config, 'secret'), false)
+    const wechatState = await (await request(base, wechatRoute, { cookie })).json()
+    assert.deepEqual(wechatState.config, { enabled: true, provider: 'serverchan', kinds: ['final', 'unconfirmed'], hasToken: true })
+    assert.deepEqual(wechatState.recent, [])
     assert.deepEqual((await (await request(base, gameUrl, { cookie })).json()).list.map(({ _position, ...item }) => item), sample)
     assert.equal((await (await request(base, '/api/items/catalogs', { cookie })).json())[0].source, 'sample.txt')
 

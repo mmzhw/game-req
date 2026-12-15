@@ -4,6 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash, randomUUID } from 'node:crypto'
 import { LaowangClient, CheckinError, parseCookieHeader, SITE } from './laowang.js'
+import { noticeKind } from './notifications.js'
 
 const TIME_ZONE = 'Asia/Shanghai'
 const DEFAULT_DATA_DIR = fileURLToPath(new URL('../data/checkin/', import.meta.url))
@@ -88,9 +89,9 @@ async function atomicWrite(file, value) {
 }
 
 export class CheckinService {
-    constructor({ dataDir = process.env.CHECKIN_DATA_DIR || DEFAULT_DATA_DIR, clientFactory = (config) => new LaowangClient(config), clock = () => new Date(), mail, historyStore, site = { id: 'laowang', name: '老王论坛', url: SITE, requiresFingerprint: true, parseCookie: parseCookieHeader } } = {}) {
+    constructor({ dataDir = process.env.CHECKIN_DATA_DIR || DEFAULT_DATA_DIR, clientFactory = (config) => new LaowangClient(config), clock = () => new Date(), mail, notifications = mail ? [mail] : [], historyStore, site = { id: 'laowang', name: '老王论坛', url: SITE, requiresFingerprint: true, parseCookie: parseCookieHeader } } = {}) {
         this.site = site
-        this.mail = mail
+        this.notifications = notifications
         this.historyStore = historyStore
         this.dataDir = site.id === 'laowang' ? dataDir : path.join(dataDir, site.id)
         this.runsDir = path.join(this.dataDir, 'runs')
@@ -139,7 +140,7 @@ export class CheckinService {
             if (this.drawsDir) await this.historyStore.importFiles(this.site.id, 'draw', this.drawsDir)
             this.historyStore.recoverInterrupted(this.site.id)
         }
-        await this.recoverMail()
+        await this.recoverNotifications()
         return this
     }
     persistConfig() {
@@ -370,51 +371,67 @@ export class CheckinService {
             client.close()
         }
     }
-    enqueueMail(record) {
-        if (!this.mail || !record?.mailNotice) return
-        try {
-            this.mail.enqueue(this.site, record)
-        } catch {
-            console.error('[CHECKIN MAIL] 无法将签到结果加入邮件队列')
+    enqueueNotifications(record) {
+        for (const channel of this.notifications) {
+            if (!record?.[channel.marker ?? 'mailNotice']) continue
+            try {
+                channel.enqueue(this.site, record)
+            } catch {
+                console.error(`[CHECKIN] 无法将签到结果加入${channel.label}队列`)
+            }
         }
     }
-    async recoverMail() {
-        if (!this.mail) return
+    activeChannels() {
+        const active = []
+        for (const channel of this.notifications) {
+            try {
+                const { generation, kinds } = channel.policy ?? { generation: channel.enabledGeneration, kinds: ['final', 'retry', 'unconfirmed'] }
+                if (generation !== null) active.push({ marker: channel.marker ?? 'mailNotice', generation, kinds })
+            } catch {
+                console.error(`[CHECKIN] 无法读取${channel.label}配置`)
+            }
+        }
+        return active
+    }
+    async recoverNotifications() {
+        if (!this.activeChannels().length) return
         try {
-            if (this.mail.enabledGeneration === null) return
             const cutoff = shanghaiDate(new Date(this.clock().getTime() - 7 * 86400000))
             const files = await fs.readdir(this.runsDir)
             for (const name of files) {
                 if (!/^[a-f0-9]{20}-\d{4}-\d{2}-\d{2}\.json$/.test(name) || name.slice(21, -5) < cutoff) continue
                 try {
-                    this.enqueueMail(JSON.parse(await fs.readFile(path.join(this.runsDir, name), 'utf8')))
+                    this.enqueueNotifications(JSON.parse(await fs.readFile(path.join(this.runsDir, name), 'utf8')))
                 } catch {
-                    console.error('[CHECKIN MAIL] 无法读取待恢复的签到结果')
+                    console.error('[CHECKIN] 无法读取待恢复的签到结果')
                 }
             }
         } catch {
-            console.error('[CHECKIN MAIL] 无法恢复签到邮件')
+            console.error('[CHECKIN] 无法恢复签到通知')
         }
     }
     async finishRecord(file, record, draw) {
-        if (this.mail && !draw && ['failed', 'unconfirmed'].includes(record.status)) {
+        if (!draw && ['failed', 'unconfirmed', 'success'].includes(record.status)) {
             try {
-                const generation = this.mail.enabledGeneration
-                if (generation !== null) {
+                const active = this.activeChannels()
+                if (active.length) {
                     const config = this.config
                     const retry = record.status === 'failed' && config.account === record.account && config.enabled &&
                         this.credentialsReady(config) && shanghaiDate(this.clock()) === record.date && this.signRetry(config, record.date, record)
                     const retryAt = retry?.due && !(await lockExists(retry.lock)) ? retry.due.toISOString() : null
-                    // Persist a replay marker with the outcome so a crash before enqueue can be recovered.
-                    record.mailNotice = { generation, retryAt, attemptNumber: record.attemptNumber }
+                    // Persist replay markers only for channels subscribed at the time of the attempt.
+                    const kind = noticeKind(record, retryAt)
+                    for (const { marker, generation, kinds } of active) {
+                        if (kinds.includes(kind)) record[marker] = { generation, retryAt, attemptNumber: record.attemptNumber }
+                    }
                 }
             } catch {
-                console.error('[CHECKIN MAIL] 无法准备签到邮件')
+                console.error('[CHECKIN] 无法准备签到通知')
             }
         }
         await atomicWrite(file, record)
         this.saveHistory(record, draw)
-        if (!draw) this.enqueueMail(record)
+        if (!draw) this.enqueueNotifications(record)
     }
     async run(source = 'manual', draw = false) {
         const dir = draw ? this.drawsDir : this.runsDir
@@ -445,7 +462,7 @@ export class CheckinService {
             record.attemptId = randomUUID()
             record.attemptNumber = retry ? (previous.attemptNumber ?? (previous.retryCount ?? 0) + 1) + 1 : 1
             if (!draw) {
-                this.enqueueMail(previous)
+                this.enqueueNotifications(previous)
                 if (this.site.id === 'xsijishe') {
                     record.retryCount = mayRetrySign ? (Number.isSafeInteger(previous?.retryCount) ? previous.retryCount : 0) + 1 : 0
                     record.firstAttemptAt = mayRetrySign ? (previous?.firstAttemptAt || previous?.startedAt || record.startedAt) : record.startedAt

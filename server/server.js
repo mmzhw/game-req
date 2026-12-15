@@ -11,7 +11,9 @@ import { koaBody } from 'koa-body'
 import { WebSocketServer } from 'ws'
 import { CheckinService, registerCheckinRoutes } from './checkin/service.js'
 import { CheckinHistory } from './checkin/history.js'
-import { CheckinMail, registerCheckinMailRoutes } from './checkin/mail.js'
+import { CheckinMail } from './checkin/mail.js'
+import { CheckinWechat } from './checkin/wechat.js'
+import { registerNotificationRoutes } from './checkin/notifications.js'
 import { FnatClient, FNAT_SITE } from './checkin/fnat.js'
 import {
     BbxyClient,
@@ -55,9 +57,13 @@ gameSendHistory.prune()
 registerGameSendHistoryRoutes(router, gameSendHistory)
 const auth = new AdminAuth(appDatabase)
 auth.register(router)
-const checkinMail = new CheckinMail(appDatabase, { keyFile: path.join(dataDir, 'checkin-mail.key') })
-registerCheckinMailRoutes(router, checkinMail)
-const checkinService = await new CheckinService({ dataDir: checkinDir, mail: checkinMail, historyStore: checkinHistory }).init()
+const notifications = [
+    new CheckinMail(appDatabase, { keyFile: path.join(dataDir, 'checkin-mail.key') }),
+    new CheckinWechat(appDatabase, { keyFile: path.join(dataDir, 'checkin-wechat.key') })
+]
+for (const channel of notifications) registerNotificationRoutes(router, channel)
+const checkinOptions = { dataDir: checkinDir, notifications, historyStore: checkinHistory }
+const checkinService = await new CheckinService(checkinOptions).init()
 const checkinSites = [
     {
         site: { id: 'fnat', name: 'FNAT 内网穿透', url: FNAT_SITE, requiresFingerprint: false, supportsLottery: true, supportsPassword: true, passwordOnly: true, requiresInsecureLogin: true, executionTimeoutMs: 300000 },
@@ -84,7 +90,7 @@ const checkinSites = [
         clientFactory: (config) => new VrwanbaClient(config)
     }
 ]
-const otherCheckinServices = await Promise.all(checkinSites.map((options) => new CheckinService({ dataDir: checkinDir, mail: checkinMail, historyStore: checkinHistory, ...options }).init()))
+const otherCheckinServices = await Promise.all(checkinSites.map((options) => new CheckinService({ ...checkinOptions, ...options }).init()))
 registerCheckinRoutes(router, checkinService, otherCheckinServices)
 const readBuildFile = (file) => JSON.parse(fs.readFileSync(new URL(file, import.meta.url), 'utf8'))
 const build = { ...(process.env.GAME_REQ_MANAGED_RELEASE === '1' ? readBuildFile('./.release.json') : { id: 'local' }), bootId: randomUUID() }
@@ -339,7 +345,7 @@ mainServer.listen(Number(process.env.GAME_REQ_PORT || 3000), process.env.GAME_RE
     setInterval(() => {
         try { gameSendHistory.prune() } catch { console.error('[GAME SEND] 无法清理过期历史') }
     }, 86400000).unref()
-    checkinMail.start()
+    for (const channel of notifications) channel.start()
     checkinService.start()
     for (const service of otherCheckinServices) service.start()
     console.log(`应用实例，访问地址为 ${useTls ? 'https' : 'http'}://localhost:${mainServer.address().port}`)
