@@ -626,7 +626,11 @@ test('HTTP config API hides secrets and rejects writes from a foreign origin', a
     const state = await (await fetch(base + '/api/checkin')).json()
     assert.ok(!JSON.stringify(state).includes('private-test-auth'))
     const sites = await (await fetch(base + '/api/checkin/sites')).json()
-    assert.deepEqual(sites, [{ id: 'laowang', name: '老王论坛', site: 'https://laowang.vip', enabled: true, scheduleMode: 'fixed', running: false, nextRunAt: state.runtime.nextRunAt }])
+    assert.deepEqual(sites, [{ id: 'laowang', name: '老王论坛', site: 'https://laowang.vip', enabled: true, scheduleMode: 'fixed', running: false, nextRunAt: state.runtime.nextRunAt, nextIsRetry: false, retryPolicy: state.config.retryPolicy }])
+    const retryPolicy = { enabled: true, mode: 'fixed', intervalMinutes: 15, maxRetries: 2 }
+    const update = await fetch(base + '/api/checkin/retry', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(retryPolicy) })
+    assert.deepEqual(await update.json(), { retryPolicy })
+    assert.deepEqual((await service.state()).config, { ...state.config, retryPolicy })
     const denied = await fetch(base + '/api/checkin/run', { method: 'POST', headers: { Origin: 'https://foreign.example' } })
     assert.equal(denied.status, 403)
     assert.equal(calls.execute, 0)

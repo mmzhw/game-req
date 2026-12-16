@@ -17,17 +17,20 @@ import { registerNotificationRoutes } from './checkin/notifications.js'
 import { FnatClient, FNAT_SITE } from './checkin/fnat.js'
 import {
     BbxyClient,
+    KukuClient,
     VrmooClient,
     VrwanbaClient,
     WnflbClient,
     XsijisheClient,
     BBXY_SITE,
+    KUKU_SITE,
     VRMOO_SITE,
     VRWANBA_SITE,
     WNFLB_SITE,
     XSIJISHE_SITE,
     parseVrwanbaCookie,
     parseBbxyToken,
+    parseKukuCookie,
     parseWnflbCookie,
     parseXsijisheCookie
 } from './checkin/community-sites.js'
@@ -88,6 +91,10 @@ const checkinSites = [
     {
         site: { id: 'vrwanba', name: 'VR玩吧', url: VRWANBA_SITE, requiresFingerprint: false, parseCookie: parseVrwanbaCookie },
         clientFactory: (config) => new VrwanbaClient(config)
+    },
+    {
+        site: { id: 'kuku', name: '库库 AI', url: KUKU_SITE, requiresFingerprint: false, parseCookie: parseKukuCookie },
+        clientFactory: (config) => new KukuClient(config)
     }
 ]
 const otherCheckinServices = await Promise.all(checkinSites.map((options) => new CheckinService({ ...checkinOptions, ...options }).init()))

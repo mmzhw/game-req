@@ -1,9 +1,14 @@
 <template>
     <div class="checkin-page" v-loading="loading">
         <header class="page-header">
-            <p>服务端定时执行，配置完成后无需打开浏览器。</p>
+            <div class="retry-action">
+                <el-button type="primary" :icon="Timer" :disabled="!state || saving" @click="retryOpen = true">重试设置</el-button>
+                <span v-if="state">{{ retrySummary(state.config.retryPolicy) }}</span>
+            </div>
             <el-button @click="refresh()" :loading="refreshing">刷新状态</el-button>
         </header>
+        <CheckinRetryDialog v-if="retryOpen && state" :key="provider" :sites="[{ id: provider, name: siteName, retryPolicy: state.config.retryPolicy }]"
+            @saved="refresh(false, true)" @close="retryOpen = false" />
 
         <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="page-alert" />
 
@@ -14,14 +19,15 @@
                 <small>北京时间 · {{ state.config.scheduleMode === 'random' ? `每日随机 ${state.config.randomStart}–${state.config.randomEnd}` : `每天 ${state.config.time}` }}</small>
             </div>
             <div class="summary-item">
-                <span class="summary-label">下次执行</span>
+                <span class="summary-label">{{ state.runtime.nextIsRetry ? '下次自动重试' : '下次执行' }}</span>
                 <strong>{{ state.runtime.running ? '正在执行' : formatTime(state.runtime.nextRunAt) }}</strong>
-                <small>{{ state.runtime.nextIsRetry ? '上次未提交，在整点重试' : state.runtime.nextRunAt ? '由后台服务自动触发' : '保存配置并开启后开始计时' }}</small>
+                <small v-if="state.runtime.nextIsRetry">第 {{ state.runtime.retryCount + 1 }} 次重试 · 今日上限 {{ retryLimit(state.config.retryPolicy) }} 次</small>
+                <small v-else>{{ state.runtime.nextRunAt ? '由后台服务自动触发' : '保存配置并开启后开始计时' }}</small>
             </div>
             <div class="summary-item">
                 <span class="summary-label">今日签到结果</span>
                 <strong>{{ latest ? statusLabel(latest.status) : '今日暂无记录' }}</strong>
-                <small>{{ latest ? formatTime(latest.finishedAt || latest.startedAt) : '北京时间' }}</small>
+                <small>{{ latest ? formatTime(latest.finishedAt || latest.startedAt) : '北京时间' }}<template v-if="state.runtime.retryReason"> · {{ retryReasons[state.runtime.retryReason] }}</template></small>
             </div>
         </section>
 
@@ -67,11 +73,16 @@
                         <template #label>
                             <div class="credential-label">
                                 <span>Cookie <el-tag v-if="state?.config.hasCookie" size="small" type="success">已保存</el-tag></span>
+                                <template v-if="provider === 'kuku'">
+                                    <input ref="kukuHarInput" type="file" accept=".har,.json" hidden @change="importKukuHar" />
+                                    <el-button link type="primary" :icon="FolderOpened" :loading="readingHar" :disabled="saving" @click="kukuHarInput?.click()">导入 HAR</el-button>
+                                </template>
                                 <button v-if="canRequestCredential" type="button" class="credential-button" @click="requestCredential">从浏览器获取</button>
                             </div>
                         </template>
-                        <el-input v-model="form.cookie" type="password" show-password autocomplete="off" :placeholder="state?.config.hasCookie ? '已保存登录信息，留空会保留；更新时重新获取或粘贴' : '从浏览器获取，或粘贴完整 Cookie'" />
-                        <p class="field-help">先在同一浏览器登录{{ siteName }}，再获取 Cookie，最后点击“保存配置”。</p>
+                        <el-input v-model="form.cookie" type="password" show-password autocomplete="off" :disabled="readingHar" :placeholder="state?.config.hasCookie ? '已保存登录信息，留空会保留；更新时重新获取或粘贴' : providerConfig.credentialPlaceholder || '从浏览器获取，或粘贴完整 Cookie'" />
+                        <p v-if="provider === 'kuku'" class="field-help">HAR 仅在本机解析。保存时只保留 kuku.baidu.com 的 BDUSS。</p>
+                        <p v-else class="field-help">先在同一浏览器登录{{ siteName }}，再获取 Cookie，最后点击“保存配置”。</p>
                         <el-button v-if="canRequestCredential" link type="primary" @click="helperDialog = true">凭据助手没有反应？查看设置方法</el-button>
                         <p class="field-help" v-if="state?.config.credentialsUpdatedAt">上次更新：{{ formatTime(state.config.credentialsUpdatedAt) }}</p>
                     </el-form-item>
@@ -104,11 +115,11 @@
                         </el-collapse-item>
                     </el-collapse>
                     <div class="form-actions">
-                        <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
+                        <el-button type="primary" :loading="saving" :disabled="readingHar" @click="save">保存配置</el-button>
                         <el-button :loading="inspecting" :disabled="!state?.config.credentialsReady || state?.runtime.running" @click="inspect">检查登录态</el-button>
                         <el-button :loading="running" :disabled="!state?.config.credentialsReady || state?.runtime.todayClaimed || state?.runtime.running || drawing" @click="run()">{{ state?.runtime.retryAvailable ? '立即重试' : '立即签到' }}</el-button>
                     </div>
-                    <p class="field-help guard-note">每天最多提交一次；最终请求前失败可手动重试，已提交或结果不明时不重试。检查登录态不会签到。</p>
+                    <p class="field-help guard-note">每天最多提交一次。提交前失败可手动重试，不占自动重试次数。已提交或结果不明时不重试。检查登录态不会签到。</p>
                     <template v-if="isFnat && state?.lottery">
                         <el-divider />
                         <el-form-item label="自动免费抽奖（随签到计划执行）">
@@ -149,7 +160,7 @@
                                 <td><el-tag :type="statusType(record.status)" size="small">{{ historyKind === 'draw' && record.status === 'skipped' ? '次数已用完' : statusLabel(record.status, historyKind === 'draw') }}</el-tag></td>
                                 <td>
                                     <span class="history-message" :title="record.message">{{ record.message || '—' }}</span>
-                                    <small class="history-meta">{{ sourceLabel(record.source) }} · 第 {{ record.attemptNumber }} 次</small>
+                                    <small class="history-meta">{{ sourceLabel(record) }} · 第 {{ record.attemptNumber }} 次</small>
                                 </td>
                                 <td><el-button class="history-details" link type="primary" :icon="Tickets" @click="showRequest(record, historyKind === 'draw')">详情</el-button></td>
                             </tr>
@@ -177,7 +188,7 @@
 
         <ScrollDialog v-model="requestDialog" title="执行详情" width="min(672px, 94vw)">
             <template v-if="selectedRecord">
-                <p class="request-summary">{{ selectedRecord.date }} · {{ sourceLabel(selectedRecord.source) }} · {{ statusLabel(selectedRecord.status, selectedAction === '抽奖') }}</p>
+                <p class="request-summary">{{ selectedRecord.date }} · {{ sourceLabel(selectedRecord) }} · {{ statusLabel(selectedRecord.status, selectedAction === '抽奖') }}</p>
                 <div class="request-details">
                     <section v-for="section in diagnosticSections" :key="section.title">
                         <h3>{{ section.title }}</h3>
@@ -209,9 +220,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CopyDocument, Tickets } from '@element-plus/icons-vue'
+import { CopyDocument, FolderOpened, Tickets } from '@element-plus/icons-vue'
 import ScrollDialog from '@/components/ScrollDialog.vue'
 import { adminFetch } from '@/utils/admin-api'
+import { parseKukuHar } from '@/utils/kuku-har'
+import { Timer } from '@element-plus/icons-vue'
+import CheckinRetryDialog from '@/components/CheckinRetryDialog.vue'
+import { retrySummary, retryLimit, retryReasons, type RetryPolicy } from '@/utils/checkin-retry'
 
 type Counters = { lxtdays?: number; lxdays?: number; lxreward?: number; lxlevel?: number; rank?: number; points?: number }
 type PlatformRequest = { method: string; url: string; contentType: string; fields: string[] }
@@ -221,8 +236,13 @@ type SubmissionTrace = { request: PlatformRequest; response?: PlatformResponse; 
 type DiagnosticStep = { name: string; startedAt: string; durationMs: number; outcome: 'ok' | 'error'; httpStatus?: number; code?: string }
 type RunRecord = { attemptId: string; attemptNumber: number; date: string; account: string; source: string; status: string; message: string; startedAt: string; finishedAt?: string; durationMs?: number; checkinPosts: number; responseStatus?: number | null; submissionTrace?: SubmissionTrace; code?: string; network?: 'direct' | 'proxy'; diagnostics?: DiagnosticStep[]; before?: Counters; after?: Counters }
 type ScheduleMode = 'fixed' | 'random'
-type CheckinState = { config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; account: string; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string }; runtime: { running: boolean; serverTime: string; nextRunAt: string | null; todayClaimed: boolean; retryAvailable?: boolean; nextIsRetry?: boolean }; records: RunRecord[]; lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] } }
-type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'bbxy' | 'vrwanba'
+type CheckinState = {
+    config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; retryPolicy: RetryPolicy; account: string; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string }
+    runtime: { running: boolean; serverTime: string; nextRunAt: string | null; todayClaimed: boolean; retryAvailable: boolean; nextIsRetry: boolean; retryCount: number; retryReason: keyof typeof retryReasons | null }
+    records: RunRecord[]
+    lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] }
+}
+type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'bbxy' | 'vrwanba' | 'kuku'
 type BrowserCredentialKind = 'cookie' | 'token'
 type CookieEntry = { name: string; value: string }
 type ProviderConfig = { name: string; page: string; passwordOnly?: boolean; browserCredential?: BrowserCredentialKind; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; authLabel?: string; accountLabel?: string; accountPlaceholder?: string; accountHelp?: string; credentialLabel?: string; credentialPlaceholder?: string; credentialHelp?: string; cookieCheck?: (data: Record<string, unknown>) => boolean }
@@ -233,7 +253,15 @@ const providers: Record<Provider, ProviderConfig> = {
     wnflb: { name: '万能福利吧', page: 'https://www.wnflb2023.com/plugin.php?id=fx_checkin:list', browserCredential: 'cookie', cookieCheck: (data) => Object.keys(data).some((key) => key.endsWith('_auth') && !!data[key.slice(0, -5) + '_saltkey']) },
     vrmoo: { name: 'VR魔趣网', page: 'https://www.vrmoo.net', passwordOnly: true, accountLabel: '登录邮箱', accountPlaceholder: '填写 VR魔趣网登录邮箱', accountHelp: '必须填写站点登录邮箱，不是昵称或论坛用户名。' },
     bbxy: { name: '百变小樱', page: 'https://bbxy.buzz/user', passwordOnly: true, browserCredential: 'token', authLabel: 'Token 登录', accountLabel: '账号标识', accountPlaceholder: '填写邮箱或昵称', accountHelp: '仅用于区分签到配置和执行记录，请保持稳定。', credentialLabel: '百变小樱 Token', credentialPlaceholder: '从浏览器获取，或粘贴登录 Token', credentialHelp: '先在同一浏览器登录百变小樱并保留登录标签页，再通过凭据助手获取；Token 也可手工粘贴。' },
-    vrwanba: { name: 'VR玩吧', page: 'https://www.vrwanba.com', browserCredential: 'cookie', cookieCheck: (data) => Object.keys(data).some((key) => key.startsWith('wordpress_logged_in_')) }
+    vrwanba: { name: 'VR玩吧', page: 'https://www.vrwanba.com', browserCredential: 'cookie', cookieCheck: (data) => Object.keys(data).some((key) => key.startsWith('wordpress_logged_in_')) },
+    kuku: {
+        name: '库库 AI',
+        page: 'https://kuku.baidu.com/operation/activitys/kukuNaSignAct/main?executerefresh=1&theme=light&locale=zh-CN&version=1.14.1&clienttype=404&app_id=123971023&report_source=direct',
+        accountLabel: '账号标识',
+        accountPlaceholder: '填写账号备注或昵称',
+        accountHelp: '用于区分签到记录，同一账号请保持一致。',
+        credentialPlaceholder: '导入 App 请求的 HAR，或粘贴 BDUSS=…'
+    }
 }
 const props = withDefaults(defineProps<{ provider?: Provider }>(), { provider: 'laowang' })
 const provider = computed(() => props.provider)
@@ -269,11 +297,14 @@ const requestDialog = ref(false)
 const inspectionDialog = ref(false)
 const inspectionFailure = ref('')
 const inspectionCopyInput = ref<HTMLTextAreaElement | null>(null)
+const kukuHarInput = ref<HTMLInputElement | null>(null)
+const readingHar = ref(false)
 const selectedRecord = ref<RunRecord | null>(null)
 const selectedAction = ref('签到')
 const diagnosticCopyInput = ref<HTMLTextAreaElement | null>(null)
 const localOrigin = window.location.origin
 const form = reactive({ enabled: false, lotteryEnabled: false, time: '08:00', scheduleMode: 'fixed' as ScheduleMode, randomStart: '08:00', randomEnd: '10:00', account: '', cookie: '', password: '', allowInsecureLogin: false, proxy: '', fingerprint: '' })
+const retryOpen = ref(false)
 const shanghaiDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
 const historyClock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
 const latest = computed(() => state.value?.records.find((record) => record.date === shanghaiDay.format(new Date(state.value!.runtime.serverTime))))
@@ -353,7 +384,8 @@ function changeHistoryKind(kind: string | number) {
 function statusType(status: string) {
     return ['success', 'already_signed', 'skipped'].includes(status) ? 'success' : status === 'failed' ? 'danger' : 'warning'
 }
-function sourceLabel(source: string) {
+function sourceLabel({ source, attemptNumber }: RunRecord) {
+    if (source === 'scheduled' && attemptNumber > 1) return '自动重试'
     return ({ scheduled: '定时执行', manual: '手动执行', verified: '首次验证' } as Record<string, string>)[source] || source
 }
 function showRequest(record: RunRecord, draw = false) {
@@ -394,7 +426,7 @@ function formatStep(step: DiagnosticStep) {
 async function copyDiagnostics() {
     const record = selectedRecord.value
     if (!record) return
-    const text = [siteName.value + ' · ' + record.date + ' · ' + sourceLabel(record.source) + ' · ' + statusLabel(record.status, selectedAction.value === '抽奖'), ...diagnosticSections.value.map((section) => '[' + section.title + ']\n' + section.text)].join('\n\n')
+    const text = [siteName.value + ' · ' + record.date + ' · ' + sourceLabel(record) + ' · ' + statusLabel(record.status, selectedAction.value === '抽奖'), ...diagnosticSections.value.map((section) => '[' + section.title + ']\n' + section.text)].join('\n\n')
     await copyDiagnosticText(text, diagnosticCopyInput.value)
 }
 async function copyDiagnosticText(text: string, input: HTMLTextAreaElement | null) {
@@ -433,14 +465,18 @@ async function refresh(initial = false, quiet = false) {
     }
 }
 async function save() {
+    if (readingHar.value) return
     saving.value = true
     try {
         const { cookie, password, allowInsecureLogin, fingerprint, ...settings } = form
         const credentials = usesPassword.value
             ? { authMode: 'password', password, allowInsecureLogin }
             : { authMode: 'cookie', cookie, fingerprint: fingerprint || undefined }
-        state.value = await api('/config', { ...settings, ...credentials }, 'PUT')
-        form.lotteryEnabled = state.value?.lottery?.enabled ?? false
+        const requestedProvider = provider.value
+        const saved: CheckinState = await api('/config', { ...settings, ...credentials }, 'PUT')
+        if (requestedProvider !== provider.value) return
+        state.value = saved
+        form.lotteryEnabled = saved.lottery?.enabled ?? false
         form.cookie = ''
         form.password = ''
         form.fingerprint = ''
@@ -486,6 +522,7 @@ async function run(draw = false) {
     busy.value = true
     try {
         const result = await api(draw ? '/lottery/run' : '/run', {})
+        if (!draw) inspection.value = null
         const message = result.message || result.record?.message
         if (['failed', 'unconfirmed'].includes(result.record?.status)) ElMessage.warning(message)
         else ElMessage.success(message)
@@ -494,6 +531,25 @@ async function run(draw = false) {
     } finally {
         busy.value = false
         await refresh(false, true)
+    }
+}
+async function importKukuHar() {
+    const input = kukuHarInput.value
+    const file = input?.files?.[0]
+    if (!input || !file) return
+    input.value = ''
+    readingHar.value = true
+    try {
+        const text = await file.text()
+        if (input !== kukuHarInput.value) return
+        form.cookie = parseKukuHar(text)
+        if (!form.account.trim()) form.account = state.value?.config.account || siteName.value
+        inspection.value = null
+        ElMessage.success('已读取库库 AI 登录信息，请点击保存配置')
+    } catch (reason) {
+        if (input === kukuHarInput.value) ElMessage.error(reason instanceof Error ? reason.message : '无法读取 HAR 文件')
+    } finally {
+        if (input === kukuHarInput.value) readingHar.value = false
     }
 }
 function requestCredential() {
@@ -578,6 +634,7 @@ function receiveCredential(event: MessageEvent) {
 }
 watch(provider, async () => {
     historyRequest++
+    readingHar.value = false
     if (historyViewport.value) historyViewport.value.scrollTop = 0
     historyKind.value = 'sign'
     historyPage.value = 1
@@ -586,6 +643,7 @@ watch(provider, async () => {
     historyError.value = ''
     closeCredentialPopup()
     helperDialog.value = false
+    retryOpen.value = false
     state.value = null
     inspection.value = null
     error.value = ''
@@ -761,6 +819,7 @@ h2 {
     margin: 0 0 18px;
     border-top: 0;
 }
+.retry-action { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; color: var(--ui-muted); font-size: 13px; }
 .form-actions {
     display: flex;
     flex-wrap: wrap;

@@ -5,6 +5,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { HttpsProxyAgent } from 'https-proxy-agent'
 import { CheckinError } from './laowang.js'
+import { transientHttpStatus } from './retry.js'
 
 export const FNAT_SITE = 'https://frp.fnat.cc'
 const PAGE = '/console/Sign'
@@ -139,10 +140,19 @@ export class FnatClient {
             httpsAgent: this.agent,
             validateStatus: () => true
         }
-        const response = method === 'post'
-            ? await this.transport.post(url, body, requestOptions)
-            : await this.transport.get(url, requestOptions)
+        let response
+        try {
+            response = method === 'post'
+                ? await this.transport.post(url, body, requestOptions)
+                : await this.transport.get(url, requestOptions)
+        } catch (error) {
+            if (error instanceof CheckinError) throw error
+            throw new CheckinError('NETWORK', 'FNAT 网络连接失败或请求超时')
+        }
         this.updateCookies(response)
+        if (transientHttpStatus(response.status)) {
+            throw Object.assign(new CheckinError('HTTP_ERROR', `FNAT 返回 HTTP ${response.status}`), { httpStatus: response.status })
+        }
         return response
     }
     async request(method, path, options = {}, body) {

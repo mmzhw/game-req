@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { createHash, randomUUID } from 'node:crypto'
 import { LaowangClient, CheckinError, parseCookieHeader, SITE } from './laowang.js'
 import { noticeKind } from './notifications.js'
+import { autoRetryCount, defaultRetryPolicy, normalizeRetryPolicy, planRetry } from './retry.js'
 
 const TIME_ZONE = 'Asia/Shanghai'
 const DEFAULT_DATA_DIR = fileURLToPath(new URL('../data/checkin/', import.meta.url))
@@ -99,7 +100,7 @@ export class CheckinService {
         this.configFile = path.join(this.dataDir, 'config.json')
         this.clientFactory = clientFactory
         this.clock = clock
-        this.config = { ...defaults }
+        this.config = { ...defaults, retryPolicy: defaultRetryPolicy(site.id) }
         if (site.passwordOnly) {
             this.config.authMode = 'password'
             delete this.config.cookie
@@ -129,6 +130,7 @@ export class CheckinService {
                 saved.activatedAt = null
                 saved.credentialsUpdatedAt = null
             }
+            if (saved.retryPolicy !== undefined) saved.retryPolicy = normalizeRetryPolicy(saved.retryPolicy)
             this.config = { ...this.config, ...saved }
             if (this.site.passwordOnly) delete this.config.cookie
             if (purgeQdFallback || resetCredential) await atomicWrite(this.configFile, this.config)
@@ -163,6 +165,7 @@ export class CheckinService {
         const { scheduleMode = this.config.scheduleMode, randomStart = this.config.randomStart, randomEnd = this.config.randomEnd } = input
         if (!['fixed', 'random'].includes(scheduleMode)) throw new CheckinError('CONFIG_INVALID', '请选择固定时间或每日随机')
         if (!isTime(randomStart) || !isTime(randomEnd) || randomStart >= randomEnd) throw new CheckinError('CONFIG_INVALID', '随机时间段的结束时间必须晚于开始时间（不跨天）')
+        const retryPolicy = input.retryPolicy === undefined ? this.config.retryPolicy : normalizeRetryPolicy(input.retryPolicy)
         const account = String(input.account || '').trim()
         if (!account || account.length > 64 || /[\r\n<>]/.test(account)) throw new CheckinError('CONFIG_INVALID', '请填写有效的站点用户名')
         const proxy = String(input.proxy || '').trim()
@@ -186,6 +189,9 @@ export class CheckinService {
         const newCookie = authMode === 'cookie' && typeof input.cookie === 'string' && input.cookie.trim()
         const newPassword = this.site.supportsPassword && typeof input.password === 'string' && input.password
         if (newCookie) cookie = [...this.site.parseCookie(newCookie)].map(([key, value]) => key + '=' + value).join('; ')
+        if (this.site.id === 'kuku' && cookie && !newCookie && account !== this.config.account) {
+            throw new CheckinError('CONFIG_INVALID', '切换库库 AI 账号时请重新导入 HAR 或填写 Cookie')
+        }
         if (newPassword) {
             if (this.site.parsePassword) password = this.site.parsePassword(input.password)
             else {
@@ -207,7 +213,7 @@ export class CheckinService {
         const newActivation = input.enabled && (!this.config.enabled || scheduleChanged || account !== this.config.account)
         const scheduleSeed = this.config.scheduleSeed || (scheduleMode === 'random' ? randomUUID() : '')
         const credentialsChanged = !!newCookie || !!newPassword || authMode !== this.config.authMode || account !== this.config.account || allowInsecureLogin !== this.config.allowInsecureLogin
-        this.config = { ...this.config, enabled: input.enabled, time: input.time, scheduleMode, randomStart, randomEnd, scheduleSeed, account, proxy, authMode, cookie, password, allowInsecureLogin, fingerprint, timeZone: TIME_ZONE, activatedAt: newActivation ? now : this.config.activatedAt, credentialsUpdatedAt: credentialsChanged ? now : this.config.credentialsUpdatedAt, updatedAt: now }
+        this.config = { ...this.config, enabled: input.enabled, time: input.time, scheduleMode, randomStart, randomEnd, scheduleSeed, retryPolicy, account, proxy, authMode, cookie, password, allowInsecureLogin, fingerprint, timeZone: TIME_ZONE, activatedAt: newActivation ? now : this.config.activatedAt, credentialsUpdatedAt: credentialsChanged ? now : this.config.credentialsUpdatedAt, updatedAt: now }
         if (this.site.passwordOnly) {
             delete this.config.cookie
             this.passwordSession = undefined
@@ -283,21 +289,10 @@ export class CheckinService {
         if (!failedBeforeSubmit && !staleBeforeSubmit && !legacyVrwanbaRejection) return null
         const file = path.join(this.runsDir, recordName(config.account, date))
         const lock = retryLock(file, record)
-        if (this.site.id === 'xsijishe') {
-            if (!['ACCESS_BLOCKED', 'NETWORK'].includes(record.code)) return { lock, due: null }
-            const retryCount = Number.isSafeInteger(record.retryCount) ? record.retryCount : 0
-            const retryMinutes = [10, 30, 60, 120, 180]
-            if (retryCount >= retryMinutes.length) return { lock, due: null }
-            const firstAttempt = Date.parse(record.firstAttemptAt || record.startedAt)
-            if (!Number.isFinite(firstAttempt)) return { lock, due: null }
-            const nextWindow = new Date(firstAttempt + retryMinutes[retryCount] * 60 * 1000)
-            return { lock, due: shanghaiDate(nextWindow) === date ? nextWindow : null }
-        }
-        if (this.site.id !== 'laowang') return { lock, due: null }
-        const finished = Date.parse(record.finishedAt)
-        if (!Number.isFinite(finished)) return { lock, due: null }
-        const nextHour = new Date((Math.floor(finished / 3600000) + 1) * 3600000)
-        return { lock, due: shanghaiDate(nextHour) === date ? nextHour : null }
+        if (!failedBeforeSubmit) return { lock, reason: 'manual' }
+        const plan = planRetry(config.retryPolicy, record)
+        if (plan.due && shanghaiDate(plan.due) !== date) return { lock, reason: 'midnight' }
+        return { lock, ...plan }
     }
     async scheduleState(config, now) {
         const date = shanghaiDate(now)
@@ -305,15 +300,19 @@ export class CheckinService {
         const retry = this.signRetry(config, date, today)
         const retryAvailable = !!retry && !(await lockExists(retry.lock))
         const canSchedule = config.enabled && this.credentialsReady(config)
-        const retryAt = canSchedule && retryAvailable ? retry.due?.toISOString() : null
         const drawPending = this.drawsDir && config.lotteryEnabled && new Date(config.lotteryActivatedAt) <= dailyDue(config, date) &&
             !(await this.readRecord(config.account, date, this.drawsDir))
+        const regularAt = canSchedule ? nextRun(config, now, !!today && !drawPending) : null
+        const retryAt = canSchedule && retryAvailable ? retry.due?.toISOString() : null
+        const nextIsRetry = !!retryAt && retryAt <= regularAt
         return {
             running: this.running,
-            nextRunAt: canSchedule ? retryAt || nextRun(config, now, !!today && !drawPending) : null,
+            nextRunAt: nextIsRetry ? retryAt : regularAt,
             todayClaimed: !!today && !retryAvailable,
             retryAvailable,
-            nextIsRetry: !!retryAt
+            nextIsRetry,
+            retryCount: autoRetryCount(today),
+            retryReason: canSchedule && retryAvailable ? retry.reason ?? null : null
         }
     }
     async state() {
@@ -322,7 +321,7 @@ export class CheckinService {
         const now = this.clock()
         const runtime = await this.scheduleState(config, now)
         return {
-            config: { enabled, time, scheduleMode, randomStart, randomEnd, timeZone: TIME_ZONE, account, site: this.site.url, authMode, hasCookie: !!cookie, hasPassword: !!password, allowInsecureLogin, hasFingerprint: !!fingerprint, credentialsReady: this.credentialsReady(config), credentialsUpdatedAt, proxy,
+            config: { enabled, time, scheduleMode, randomStart, randomEnd, retryPolicy: config.retryPolicy, timeZone: TIME_ZONE, account, site: this.site.url, authMode, hasCookie: !!cookie, hasPassword: !!password, allowInsecureLogin, hasFingerprint: !!fingerprint, credentialsReady: this.credentialsReady(config), credentialsUpdatedAt, proxy,
                 capabilities: { supportsPassword: this.site.supportsPassword === true, passwordOnly: this.site.passwordOnly === true, requiresInsecureLogin: this.site.supportsPassword === true && this.site.requiresInsecureLogin !== false, requiresFingerprint: this.site.requiresFingerprint === true, supportsLottery: this.site.supportsLottery === true } },
             runtime: { ...runtime, schedulerActive: !!this.timer, serverTime: now.toISOString(), serverStartedAt: this.startedAt },
             records: await this.history(),
@@ -335,10 +334,22 @@ export class CheckinService {
             } : {})
         }
     }
+    async saveRetryPolicy(input) {
+        const retryPolicy = normalizeRetryPolicy(input)
+        const previous = this.config.retryPolicy
+        this.config.retryPolicy = retryPolicy
+        try {
+            await this.persistConfig()
+        } catch (error) {
+            if (this.config.retryPolicy === retryPolicy) this.config.retryPolicy = previous
+            throw error
+        }
+        return { retryPolicy }
+    }
     async siteSummary() {
         const config = this.config
-        const { running, nextRunAt } = await this.scheduleState(config, this.clock())
-        return { id: this.site.id, name: this.site.name, site: this.site.url, enabled: config.enabled, scheduleMode: config.scheduleMode, running, nextRunAt }
+        const { running, nextRunAt, nextIsRetry } = await this.scheduleState(config, this.clock())
+        return { id: this.site.id, name: this.site.name, site: this.site.url, enabled: config.enabled, scheduleMode: config.scheduleMode, running, nextRunAt, nextIsRetry, retryPolicy: config.retryPolicy }
     }
     async saveSession(client, config) {
         if (this.site.passwordOnly) {
@@ -450,6 +461,7 @@ export class CheckinService {
             const signRetry = !draw && this.signRetry(config, date, previous)
             const mayRetrySign = signRetry && (source === 'manual' || (config.enabled && signRetry.due && this.clock() >= signRetry.due))
             const retry = draw ? drawRetryLock(file, previous, config) : mayRetrySign ? signRetry.lock : null
+            if (previous && !retry) return { duplicate: true, record: previous, message: `今日已有执行记录，已阻止重复${action}` }
             const lockFile = retry || file + '.lock'
             let lock
             try {
@@ -463,10 +475,8 @@ export class CheckinService {
             record.attemptNumber = retry ? (previous.attemptNumber ?? (previous.retryCount ?? 0) + 1) + 1 : 1
             if (!draw) {
                 this.enqueueNotifications(previous)
-                if (this.site.id === 'xsijishe') {
-                    record.retryCount = mayRetrySign ? (Number.isSafeInteger(previous?.retryCount) ? previous.retryCount : 0) + 1 : 0
-                    record.firstAttemptAt = mayRetrySign ? (previous?.firstAttemptAt || previous?.startedAt || record.startedAt) : record.startedAt
-                }
+                record.retryCount = autoRetryCount(previous) + (mayRetrySign && source === 'scheduled' ? 1 : 0)
+                record.firstAttemptAt = previous?.firstAttemptAt || previous?.startedAt || record.startedAt
             }
             try {
                 await lock.writeFile(JSON.stringify({ date, account: config.account, startedAt: record.startedAt }))
@@ -509,6 +519,7 @@ export class CheckinService {
             record.phase = 'finished'
             record.finishedAt = this.clock().toISOString()
             record.code = error instanceof CheckinError ? error.code : 'INTERNAL'
+            if (error instanceof CheckinError && Number.isInteger(error.httpStatus)) record.httpStatus = error.httpStatus
             record.message = error instanceof CheckinError ? error.message : draw && record.checkinPosts ? '抽奖已尝试提交，但未确认结果，请到 FNAT 核对开奖记录' : `${action}服务异常，请查看服务日志`
             await this.finishRecord(file, record, draw)
             return { duplicate: false, record }
@@ -525,7 +536,7 @@ export class CheckinService {
             date = shanghaiDate(now),
             due = dailyDue(config, date)
         const scheduledToday = now >= due && new Date(config.activatedAt || now) <= due
-        if (!scheduledToday && !['laowang', 'xsijishe'].includes(this.site.id)) return
+        if (!scheduledToday && !config.retryPolicy.enabled) return
         const signed = await this.readRecord(config.account, date)
         const retry = this.signRetry(config, date, signed)
         const retryDue = retry?.due && now >= retry.due && !(await lockExists(retry.lock))
@@ -581,6 +592,7 @@ export function registerCheckinRoutes(router, service, otherSites = []) {
         router.get(base, wrap(() => item.state()))
         if (item.historyStore) router.get(base + '/history', wrap((ctx) => item.historyPage(ctx.query)))
         router.put(base + '/config', wrap((ctx) => item.saveConfig(ctx.request.body)))
+        router.put(base + '/retry', wrap((ctx) => item.saveRetryPolicy(ctx.request.body)))
         router.post(base + '/inspect', wrap(() => item.inspect()))
         router.post(base + '/run', wrap(() => item.run('manual')))
         if (item.drawsDir) router.post(base + '/lottery/run', wrap(() => item.run('manual', true)))
