@@ -1,5 +1,5 @@
 export const CHANNEL = 'game-req-checkin-credential'
-export const PROTOCOL_VERSION = 1
+export const PROTOCOL_VERSION = 2
 export const REQUEST_TYPE = 'credential.request'
 export const RESULT_TYPE = 'credential.result'
 

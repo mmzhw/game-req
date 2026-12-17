@@ -9,6 +9,11 @@ export const PROVIDERS = Object.freeze({
     fnat: {
         kind: 'manual'
     },
+    kuku: {
+        kind: 'cookie',
+        url: 'https://kuku.baidu.com/',
+        cookieNames: ['BDUSS', 'BDUSS_BFESS', 'STOKEN', 'BAIDUID', 'BAIDUID_BFESS', 'BIDUPSID', 'PSTM']
+    },
     xsijishe: {
         kind: 'cookie',
         url: 'https://xsijishe.net/k_misign-sign.html'
@@ -67,10 +72,16 @@ export function validateCookieCredential(provider, entries) {
     const present = (name) => typeof values[name] === 'string' && values[name].length > 0
     let valid = false
     if (provider === 'laowang') valid = present('X9wU_2132_auth') && present('X9wU_2132_saltkey')
+    else if (provider === 'kuku') valid = present('BDUSS') || present('BDUSS_BFESS')
     else if (provider === 'xsijishe') valid = present('SgL6_2132_auth') && present('SgL6_2132_saltkey')
     else if (provider === 'wnflb') valid = Object.keys(values).some((name) => name.endsWith('_auth') && present(name) && present(name.slice(0, -5) + '_saltkey'))
     else if (provider === 'vrwanba') valid = Object.keys(values).some((name) => name.startsWith('wordpress_logged_in_') && present(name))
-    if (!valid) throw credentialError('CREDENTIAL_MISSING', '未获取到该站点的完整登录 Cookie')
+    if (!valid) {
+        const message = provider === 'kuku'
+            ? '未读取到百度主域登录 Cookie。请确认已登录库库，并重新加载插件以授予 baidu.com 访问权限'
+            : '未获取到该站点的完整登录 Cookie'
+        throw credentialError('CREDENTIAL_MISSING', message)
+    }
     return entries
 }
 
@@ -93,8 +104,9 @@ export async function readCredential(provider, api) {
             throw credentialError('BROWSER_API_FAILED', '浏览器未允许读取该站点 Cookie')
         }
         const entries = normalizeCookieEntries(cookies)
-        validateCookieCredential(provider, entries)
-        return { kind: 'cookie', entries }
+        const selected = Array.isArray(definition.cookieNames) ? entries.filter((item) => definition.cookieNames.includes(item.name)) : entries
+        validateCookieCredential(provider, selected)
+        return { kind: 'cookie', entries: selected }
     }
     if (definition.kind !== 'token') throw credentialError('UNKNOWN_PROVIDER', '不支持该签到站点')
 

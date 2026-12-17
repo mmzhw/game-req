@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { CredentialError, PROVIDERS, normalizeCookieEntries, readCredential, validateBbxyToken } from './providers.js'
 
 test('declares all check-in providers and keeps password sites manual', () => {
-    assert.deepEqual(Object.keys(PROVIDERS).sort(), ['bbxy', 'fnat', 'laowang', 'vrmoo', 'vrwanba', 'wnflb', 'xsijishe'])
+    assert.deepEqual(Object.keys(PROVIDERS).sort(), ['bbxy', 'fnat', 'kuku', 'laowang', 'vrmoo', 'vrwanba', 'wnflb', 'xsijishe'])
     assert.equal(PROVIDERS.fnat.kind, 'manual')
     assert.equal(PROVIDERS.vrmoo.kind, 'manual')
     assert.equal(PROVIDERS.bbxy.kind, 'token')
@@ -33,6 +33,12 @@ test('reads and validates a fixed cookie provider URL', async () => {
 
 for (const item of [
     {
+        provider: 'kuku',
+        url: 'https://kuku.baidu.com/',
+        cookies: [{ name: 'BDUSS', value: 'baidu-session' }, { name: 'unrelated', value: 'discard-me' }],
+        expected: [{ name: 'BDUSS', value: 'baidu-session' }]
+    },
+    {
         provider: 'laowang',
         url: 'https://laowang.vip/plugin.php?id=k_misign:sign',
         cookies: [{ name: 'X9wU_2132_auth', value: 'auth' }, { name: 'X9wU_2132_saltkey', value: 'salt' }]
@@ -57,11 +63,15 @@ for (const item of [
             }
         })
         assert.deepEqual(requested, { url: item.url })
-        assert.deepEqual(credential, { kind: 'cookie', entries: item.cookies })
+        assert.deepEqual(credential, { kind: 'cookie', entries: item.expected || item.cookies })
     })
 }
 
 test('rejects incomplete cookies and manual providers', async () => {
+    await assert.rejects(
+        readCredential('kuku', { getCookies: async () => [{ name: 'BAIDUID', value: 'browser-id' }] }),
+        (error) => error instanceof CredentialError && error.code === 'CREDENTIAL_MISSING' && /baidu\.com/.test(error.message) && !error.message.includes('browser-id')
+    )
     await assert.rejects(
         readCredential('vrwanba', { getCookies: async () => [{ name: 'other', value: 'value' }] }),
         (error) => error instanceof CredentialError && error.code === 'CREDENTIAL_MISSING'

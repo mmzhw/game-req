@@ -1,11 +1,13 @@
 const CHANNEL = 'game-req-checkin-credential'
-const VERSION = 1
+const VERSION = 2
+const RESPONSE_TIMEOUT_MS = 15000
 const origin = window.location.origin
 const opener = window.opener
 const request = document.querySelector('#request')
 const status = document.querySelector('#status')
 const providerKinds = new Map([
     ['laowang', 'cookie'],
+    ['kuku', 'cookie'],
     ['xsijishe', 'cookie'],
     ['wnflb', 'cookie'],
     ['bbxy', 'token'],
@@ -13,6 +15,8 @@ const providerKinds = new Map([
 ])
 let config = null
 let extensionReady = 0
+let extensionProviders = null
+let incompatibleExtension = false
 let requested = false
 let settled = false
 let timeout
@@ -24,13 +28,23 @@ function requestId() {
     return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')
 }
 
+function disableRequest(message) {
+    request.disabled = true
+    request.removeAttribute('data-game-req-action')
+    status.textContent = message
+}
+
 function update() {
     if (settled || requested) return
-    if (extensionReady > 1) {
-        request.disabled = true
-        request.removeAttribute('data-game-req-action')
-        status.textContent = '检测到凭据助手重复加载，已阻止重复读取。请关闭此窗口后重试。'
+    if (incompatibleExtension) {
+        disableRequest('签到凭据助手版本过旧。请在扩展管理页重新加载插件，关闭此窗口后重试。')
+    } else if (extensionReady > 1) {
+        disableRequest('检测到凭据助手重复加载，已阻止重复读取。请关闭此窗口后重试。')
     } else if (config && extensionReady === 1) {
+        if (!extensionProviders?.has(config.provider)) {
+            disableRequest('当前签到凭据助手不支持该站点。请更新或重新加载插件后重试。')
+            return
+        }
         request.setAttribute('data-game-req-action', 'credential.request')
         request.setAttribute('data-request-id', config.requestId)
         request.setAttribute('data-provider', config.provider)
@@ -54,12 +68,19 @@ window.addEventListener('message', (event) => {
         update()
         return
     }
-    if (event.source !== window || message.channel !== CHANNEL || message.version !== VERSION) return
+    if (event.source !== window || message.channel !== CHANNEL) return
     if (message.type === 'extension.ready') {
+        if (message.version !== VERSION || !Array.isArray(message.providers)) {
+            incompatibleExtension = true
+            update()
+            return
+        }
+        extensionProviders = new Set(message.providers.filter((provider) => typeof provider === 'string'))
         extensionReady++
         update()
         return
     }
+    if (message.version !== VERSION) return
     const response = message.response
     if (message.type !== 'extension.result' || !requested || !config || !response ||
         response.channel !== CHANNEL || response.version !== VERSION || response.type !== 'credential.result' ||
@@ -84,15 +105,15 @@ request.addEventListener('click', (event) => {
     }, 0)
     timeout = window.setTimeout(() => {
         settled = true
-        status.textContent = '未收到凭据助手返回。请确认插件已授权当前游戏工具箱页面。'
-    }, 120000)
+        disableRequest('15 秒内未收到凭据助手返回。请在扩展管理页重新加载插件，关闭此窗口后重试。')
+    }, RESPONSE_TIMEOUT_MS)
 })
 
 document.querySelector('#close').addEventListener('click', () => window.close())
 if (opener) {
     opener.postMessage({ channel: CHANNEL, version: VERSION, type: 'helper.ready' }, origin)
     window.setTimeout(() => {
-        if (extensionReady === 0) status.textContent = '未检测到签到凭据助手。请安装插件并授权当前游戏工具箱页面。'
+        if (extensionReady === 0 && !incompatibleExtension) status.textContent = '未检测到签到凭据助手。请安装插件并授权当前游戏工具箱页面。'
     }, 3000)
 } else {
     status.textContent = '请从对应的签到配置页打开此窗口。'

@@ -71,15 +71,20 @@ test('runs only on the marked credential helper page', async () => {
 test('requires one trusted click for one supported provider request', async () => {
     const bridge = await loadBridge()
     assert.equal(bridge.posts[0].message.type, 'extension.ready')
+    assert.equal(bridge.posts[0].message.version, 2)
+    assert.ok(bridge.posts[0].message.providers.includes('kuku'))
     assert.equal(bridge.posts[0].targetOrigin, origin)
 
     await bridge.click({ trusted: false })
-    await bridge.click({ provider: '__proto__' })
+    await bridge.click({ provider: '__proto__', requestId: 'unsupported-provider-request-0001' })
     assert.equal(bridge.messages.length, 0)
+    assert.equal(bridge.posts[1].message.type, 'extension.result')
+    assert.equal(bridge.posts[1].message.response.error.code, 'UNKNOWN_PROVIDER')
 
     await bridge.click()
     await bridge.click()
     assert.equal(bridge.messages.length, 1)
     assert.equal(bridge.messages[0].provider, 'bbxy')
-    assert.equal(bridge.posts[1].message.type, 'extension.result')
+    assert.equal(bridge.messages[0].version, 2)
+    assert.equal(bridge.posts[2].message.type, 'extension.result')
 })

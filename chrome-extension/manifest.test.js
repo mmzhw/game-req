@@ -13,12 +13,15 @@ function collectStrings(value, result = []) {
 
 test('uses Manifest V3 with fixed target hosts and no all-urls host permission', () => {
     assert.equal(manifest.manifest_version, 3)
+    assert.equal(manifest.version, '1.1.1')
     assert.equal(manifest.background.type, 'module')
     assert.ok(manifest.permissions.includes('cookies'))
     assert.ok(manifest.permissions.includes('scripting'))
     assert.ok(!manifest.host_permissions.includes('<all_urls>'))
     assert.deepEqual(manifest.host_permissions.sort(), [
+        'https://*.baidu.com/*',
         'https://bbxy.buzz/*',
+        'https://kuku.baidu.com/*',
         'https://laowang.vip/*',
         'https://www.vrwanba.com/*',
         'https://www.wnflb2023.com/*',

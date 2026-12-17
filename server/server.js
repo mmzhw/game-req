@@ -15,6 +15,7 @@ import { CheckinMail } from './checkin/mail.js'
 import { CheckinWechat } from './checkin/wechat.js'
 import { registerNotificationRoutes } from './checkin/notifications.js'
 import { FnatClient, FNAT_SITE } from './checkin/fnat.js'
+import { KukuClient, KUKU_SITE, parseKukuCookie } from './checkin/kuku.js'
 import {
     BbxyClient,
     VrmooClient,
@@ -68,6 +69,10 @@ const checkinSites = [
     {
         site: { id: 'fnat', name: 'FNAT 内网穿透', url: FNAT_SITE, requiresFingerprint: false, supportsLottery: true, supportsPassword: true, passwordOnly: true, requiresInsecureLogin: true, executionTimeoutMs: 300000 },
         clientFactory: (config, sessionId) => new FnatClient(config, undefined, undefined, sessionId)
+    },
+    {
+        site: { id: 'kuku', name: '百度库库', url: KUKU_SITE, requiresFingerprint: false, parseCookie: parseKukuCookie },
+        clientFactory: (config) => new KukuClient(config)
     },
     {
         site: { id: 'xsijishe', name: '司机社', url: XSIJISHE_SITE, requiresFingerprint: false, parseCookie: parseXsijisheCookie },

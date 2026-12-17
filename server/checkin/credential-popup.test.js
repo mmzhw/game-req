@@ -6,11 +6,14 @@ import { runInNewContext } from 'node:vm'
 const script = readFileSync(new URL('../../src/checkin-credential.js', import.meta.url), 'utf8')
 const origin = 'https://checkin.example.test'
 const channel = 'game-req-checkin-credential'
+const protocolVersion = 2
 
 function openPopup() {
     const attrs = new Map()
     const handlers = new Map()
+    const timers = new Map()
     const replies = []
+    let timerId = 0
     let clickHandler
     const request = {
         disabled: true,
@@ -29,8 +32,12 @@ function openPopup() {
             getRandomValues: (value) => value.fill(1)
         },
         addEventListener: (name, handler) => handlers.set(name, handler),
-        setTimeout() {},
-        clearTimeout() {},
+        setTimeout(handler, delay) {
+            const id = ++timerId
+            timers.set(id, { handler, delay })
+            return id
+        },
+        clearTimeout: (id) => timers.delete(id),
         close() {}
     }
     const document = { querySelector: (selector) => ({ '#request': request, '#status': status, '#close': { addEventListener() {} } })[selector] }
@@ -47,17 +54,24 @@ function openPopup() {
         opener,
         message,
         configure(provider = 'bbxy', credentialKind = 'token') {
-            message(opener, { channel, version: 1, type: 'helper.configure', provider, credentialKind, siteName: '测试站点' })
+            message(opener, { channel, version: protocolVersion, type: 'helper.configure', provider, credentialKind, siteName: '测试站点' })
         },
-        inject() {
-            message(window, { channel, version: 1, type: 'extension.ready' })
+        inject(version = protocolVersion, providers = ['bbxy', 'kuku', 'laowang']) {
+            message(window, { channel, version, type: 'extension.ready', providers })
         },
         click(isTrusted = true) {
             if (request.disabled) return
             clickHandler({ isTrusted, stopPropagation() {} })
         },
+        runTimer(delay) {
+            const entry = [...timers.entries()].find(([, timer]) => timer.delay === delay)
+            if (!entry) return false
+            timers.delete(entry[0])
+            entry[1].handler()
+            return true
+        },
         result(response) {
-            message(window, { channel, version: 1, type: 'extension.result', response })
+            message(window, { channel, version: protocolVersion, type: 'extension.result', response })
         }
     }
 }
@@ -68,7 +82,7 @@ test('the credential popup requires configuration and one trusted extension clic
     assert.equal(popup.replies[0].targetOrigin, origin)
     popup.inject()
     assert.equal(popup.request.disabled, true)
-    popup.message(popup.opener, { channel, version: 1, type: 'helper.configure', provider: 'bbxy', credentialKind: 'token', siteName: 'wrong origin' }, 'https://unrelated.example.test')
+    popup.message(popup.opener, { channel, version: protocolVersion, type: 'helper.configure', provider: 'bbxy', credentialKind: 'token', siteName: 'wrong origin' }, 'https://unrelated.example.test')
     assert.equal(popup.request.disabled, true)
     popup.configure()
     assert.equal(popup.request.disabled, false)
@@ -88,7 +102,7 @@ test('the credential popup forwards only the matching provider and request id', 
     const requestId = popup.attrs.get('data-request-id')
     const result = {
         channel,
-        version: 1,
+        version: protocolVersion,
         type: 'credential.result',
         requestId,
         provider: 'bbxy',
@@ -97,7 +111,7 @@ test('the credential popup forwards only the matching provider and request id', 
     }
     popup.result({ ...result, requestId: 'wrong-request-id-0000' })
     popup.result({ ...result, provider: 'laowang' })
-    popup.message(popup.opener, { channel, version: 1, type: 'extension.result', response: result })
+    popup.message(popup.opener, { channel, version: protocolVersion, type: 'extension.result', response: result })
     assert.equal(popup.replies.length, 1)
     popup.result(result)
     popup.result(result)
@@ -115,4 +129,29 @@ test('the credential popup blocks duplicate extension bridges', () => {
     popup.click()
     assert.equal(popup.request.disabled, true)
     assert.match(popup.status.textContent, /重复加载/)
+})
+
+test('the credential popup rejects outdated and unsupported extension bridges', () => {
+    const outdated = openPopup()
+    outdated.configure('kuku', 'cookie')
+    outdated.inject(1, ['laowang'])
+    assert.equal(outdated.request.disabled, true)
+    assert.match(outdated.status.textContent, /版本过旧/)
+
+    const unsupported = openPopup()
+    unsupported.configure('kuku', 'cookie')
+    unsupported.inject(protocolVersion, ['laowang'])
+    assert.equal(unsupported.request.disabled, true)
+    assert.match(unsupported.status.textContent, /不支持该站点/)
+})
+
+test('the credential popup reports an unresponsive extension after fifteen seconds', () => {
+    const popup = openPopup()
+    popup.configure('kuku', 'cookie')
+    popup.inject()
+    popup.click()
+    assert.equal(popup.runTimer(15000), true)
+    assert.equal(popup.request.disabled, true)
+    assert.match(popup.status.textContent, /15 秒内未收到/)
+    assert.match(popup.status.textContent, /重新加载插件/)
 })
