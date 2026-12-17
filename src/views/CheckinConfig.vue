@@ -73,16 +73,11 @@
                         <template #label>
                             <div class="credential-label">
                                 <span>Cookie <el-tag v-if="state?.config.hasCookie" size="small" type="success">已保存</el-tag></span>
-                                <template v-if="provider === 'kuku'">
-                                    <input ref="kukuHarInput" type="file" accept=".har,.json" hidden @change="importKukuHar" />
-                                    <el-button link type="primary" :icon="FolderOpened" :loading="readingHar" :disabled="saving" @click="kukuHarInput?.click()">导入 HAR</el-button>
-                                </template>
                                 <button v-if="canRequestCredential" type="button" class="credential-button" @click="requestCredential">从浏览器获取</button>
                             </div>
                         </template>
-                        <el-input v-model="form.cookie" type="password" show-password autocomplete="off" :disabled="readingHar" :placeholder="state?.config.hasCookie ? '已保存登录信息，留空会保留；更新时重新获取或粘贴' : providerConfig.credentialPlaceholder || '从浏览器获取，或粘贴完整 Cookie'" />
-                        <p v-if="provider === 'kuku'" class="field-help">HAR 仅在本机解析。保存时只保留 kuku.baidu.com 的 BDUSS。</p>
-                        <p v-else class="field-help">先在同一浏览器登录{{ siteName }}，再获取 Cookie，最后点击“保存配置”。</p>
+                        <el-input v-model="form.cookie" type="password" show-password autocomplete="off" :placeholder="state?.config.hasCookie ? '已保存登录信息，留空会保留；更新时重新获取或粘贴' : '从浏览器获取，或粘贴完整 Cookie'" />
+                        <p class="field-help">先在同一浏览器登录{{ siteName }}，再获取 Cookie，最后点击“保存配置”。</p>
                         <el-button v-if="canRequestCredential" link type="primary" @click="helperDialog = true">凭据助手没有反应？查看设置方法</el-button>
                         <p class="field-help" v-if="state?.config.credentialsUpdatedAt">上次更新：{{ formatTime(state.config.credentialsUpdatedAt) }}</p>
                     </el-form-item>
@@ -115,11 +110,11 @@
                         </el-collapse-item>
                     </el-collapse>
                     <div class="form-actions">
-                        <el-button type="primary" :loading="saving" :disabled="readingHar" @click="save">保存配置</el-button>
+                        <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
                         <el-button :loading="inspecting" :disabled="!state?.config.credentialsReady || state?.runtime.running" @click="inspect">检查登录态</el-button>
                         <el-button :loading="running" :disabled="!state?.config.credentialsReady || state?.runtime.todayClaimed || state?.runtime.running || drawing" @click="run()">{{ state?.runtime.retryAvailable ? '立即重试' : '立即签到' }}</el-button>
                     </div>
-                    <p class="field-help guard-note">每天最多提交一次。提交前失败可手动重试，不占自动重试次数。已提交或结果不明时不重试。检查登录态不会签到。</p>
+                    <p class="field-help guard-note">每天最多提交一次；最终请求前失败可手动重试，已提交或结果不明时不重试。检查登录态不会签到。</p>
                     <template v-if="isFnat && state?.lottery">
                         <el-divider />
                         <el-form-item label="自动免费抽奖（随签到计划执行）">
@@ -220,10 +215,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CopyDocument, FolderOpened, Tickets } from '@element-plus/icons-vue'
+import { CopyDocument, Tickets } from '@element-plus/icons-vue'
 import ScrollDialog from '@/components/ScrollDialog.vue'
 import { adminFetch } from '@/utils/admin-api'
-import { parseKukuHar } from '@/utils/kuku-har'
 import { Timer } from '@element-plus/icons-vue'
 import CheckinRetryDialog from '@/components/CheckinRetryDialog.vue'
 import { retrySummary, retryLimit, retryReasons, type RetryPolicy } from '@/utils/checkin-retry'
@@ -242,7 +236,7 @@ type CheckinState = {
     records: RunRecord[]
     lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] }
 }
-type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'bbxy' | 'vrwanba' | 'kuku'
+type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'bbxy' | 'vrwanba'
 type BrowserCredentialKind = 'cookie' | 'token'
 type CookieEntry = { name: string; value: string }
 type ProviderConfig = { name: string; page: string; passwordOnly?: boolean; browserCredential?: BrowserCredentialKind; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; authLabel?: string; accountLabel?: string; accountPlaceholder?: string; accountHelp?: string; credentialLabel?: string; credentialPlaceholder?: string; credentialHelp?: string; cookieCheck?: (data: Record<string, unknown>) => boolean }
@@ -253,15 +247,7 @@ const providers: Record<Provider, ProviderConfig> = {
     wnflb: { name: '万能福利吧', page: 'https://www.wnflb2023.com/plugin.php?id=fx_checkin:list', browserCredential: 'cookie', cookieCheck: (data) => Object.keys(data).some((key) => key.endsWith('_auth') && !!data[key.slice(0, -5) + '_saltkey']) },
     vrmoo: { name: 'VR魔趣网', page: 'https://www.vrmoo.net', passwordOnly: true, accountLabel: '登录邮箱', accountPlaceholder: '填写 VR魔趣网登录邮箱', accountHelp: '必须填写站点登录邮箱，不是昵称或论坛用户名。' },
     bbxy: { name: '百变小樱', page: 'https://bbxy.buzz/user', passwordOnly: true, browserCredential: 'token', authLabel: 'Token 登录', accountLabel: '账号标识', accountPlaceholder: '填写邮箱或昵称', accountHelp: '仅用于区分签到配置和执行记录，请保持稳定。', credentialLabel: '百变小樱 Token', credentialPlaceholder: '从浏览器获取，或粘贴登录 Token', credentialHelp: '先在同一浏览器登录百变小樱并保留登录标签页，再通过凭据助手获取；Token 也可手工粘贴。' },
-    vrwanba: { name: 'VR玩吧', page: 'https://www.vrwanba.com', browserCredential: 'cookie', cookieCheck: (data) => Object.keys(data).some((key) => key.startsWith('wordpress_logged_in_')) },
-    kuku: {
-        name: '库库 AI',
-        page: 'https://kuku.baidu.com/operation/activitys/kukuNaSignAct/main?executerefresh=1&theme=light&locale=zh-CN&version=1.14.1&clienttype=404&app_id=123971023&report_source=direct',
-        accountLabel: '账号标识',
-        accountPlaceholder: '填写账号备注或昵称',
-        accountHelp: '用于区分签到记录，同一账号请保持一致。',
-        credentialPlaceholder: '导入 App 请求的 HAR，或粘贴 BDUSS=…'
-    }
+    vrwanba: { name: 'VR玩吧', page: 'https://www.vrwanba.com', browserCredential: 'cookie', cookieCheck: (data) => Object.keys(data).some((key) => key.startsWith('wordpress_logged_in_')) }
 }
 const props = withDefaults(defineProps<{ provider?: Provider }>(), { provider: 'laowang' })
 const provider = computed(() => props.provider)
@@ -297,8 +283,6 @@ const requestDialog = ref(false)
 const inspectionDialog = ref(false)
 const inspectionFailure = ref('')
 const inspectionCopyInput = ref<HTMLTextAreaElement | null>(null)
-const kukuHarInput = ref<HTMLInputElement | null>(null)
-const readingHar = ref(false)
 const selectedRecord = ref<RunRecord | null>(null)
 const selectedAction = ref('签到')
 const diagnosticCopyInput = ref<HTMLTextAreaElement | null>(null)
@@ -465,7 +449,6 @@ async function refresh(initial = false, quiet = false) {
     }
 }
 async function save() {
-    if (readingHar.value) return
     saving.value = true
     try {
         const { cookie, password, allowInsecureLogin, fingerprint, ...settings } = form
@@ -531,25 +514,6 @@ async function run(draw = false) {
     } finally {
         busy.value = false
         await refresh(false, true)
-    }
-}
-async function importKukuHar() {
-    const input = kukuHarInput.value
-    const file = input?.files?.[0]
-    if (!input || !file) return
-    input.value = ''
-    readingHar.value = true
-    try {
-        const text = await file.text()
-        if (input !== kukuHarInput.value) return
-        form.cookie = parseKukuHar(text)
-        if (!form.account.trim()) form.account = state.value?.config.account || siteName.value
-        inspection.value = null
-        ElMessage.success('已读取库库 AI 登录信息，请点击保存配置')
-    } catch (reason) {
-        if (input === kukuHarInput.value) ElMessage.error(reason instanceof Error ? reason.message : '无法读取 HAR 文件')
-    } finally {
-        if (input === kukuHarInput.value) readingHar.value = false
     }
 }
 function requestCredential() {
@@ -634,7 +598,6 @@ function receiveCredential(event: MessageEvent) {
 }
 watch(provider, async () => {
     historyRequest++
-    readingHar.value = false
     if (historyViewport.value) historyViewport.value.scrollTop = 0
     historyKind.value = 'sign'
     historyPage.value = 1

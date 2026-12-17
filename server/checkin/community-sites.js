@@ -10,7 +10,6 @@ export const WNFLB_SITE = 'https://www.wnflb2023.com'
 export const VRMOO_SITE = 'https://www.vrmoo.net'
 export const VRWANBA_SITE = 'https://www.vrwanba.com'
 export const BBXY_SITE = 'https://bbxy.buzz'
-export const KUKU_SITE = 'https://kuku.baidu.com'
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36'
 const XSIJISHE_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36'
@@ -61,14 +60,6 @@ export function parseVrwanbaCookie(value) {
         throw new CheckinError('COOKIE_INVALID', '请获取包含 wordpress_logged_in 的 VR玩吧 Cookie')
     }
     return cookies
-}
-
-export function parseKukuCookie(value) {
-    const bduss = parseCookies(value).get('BDUSS')
-    if (!bduss || !/^[A-Za-z0-9._~%+=/-]{1,4096}$/.test(bduss)) {
-        throw new CheckinError('COOKIE_INVALID', '请导入库库 AI 的 HAR 或粘贴包含 BDUSS 的 Cookie')
-    }
-    return new Map([['BDUSS', bduss]])
 }
 
 function responseBody(data) {
@@ -496,78 +487,6 @@ export class BbxyClient extends SiteClient {
             ? rewardMessage || (code === 'already' ? '百变小樱今日已签到' : '百变小樱签到成功')
             : '百变小樱签到状态已通过回查确认'
         return { status: 'success', message: confirmedMessage, checkinPosts: 1 }
-    }
-}
-
-const KUKU_SIGN_PATH = '/act/v2/kukuai30/signin'
-
-export class KukuClient extends SiteClient {
-    constructor(config, transport = axios) {
-        super(config, { site: KUKU_SITE, transport, cookieParser: parseKukuCookie })
-    }
-    // Keep only the imported BDUSS. The activity also sets unrelated tracking cookies.
-    updateCookies() {}
-    async api(stage, method, path, params) {
-        const response = await this.step(stage, async () => {
-            const result = await this.request(method, path, {
-                params,
-                body: method === 'POST' ? {} : undefined,
-                headers: { Accept: 'application/json', Origin: KUKU_SITE, 'X-Requested-With': 'XMLHttpRequest' },
-                referer: KUKU_SITE + '/operation/activitys/kukuNaSignAct/main?clienttype=404&app_id=123971023'
-            })
-            const submitting = path === KUKU_SIGN_PATH
-            if (submitting) this.finishTrace(result, { sensitive: true })
-            const code = result.data?.errno
-            if (code === 0 || (submitting && code === 10152)) return result
-            if (code === -6) throw new CheckinError('SESSION_EXPIRED', '库库 AI 登录已过期，请重新导入 HAR 或更新 Cookie')
-            if ([2401, 10151].includes(code)) throw new CheckinError('ACTIVITY_ENDED', '库库 AI 签到活动已结束')
-            if ([8001, 8002, 8011, 8024].includes(code)) throw new CheckinError('VERIFICATION_REQUIRED', '库库 AI 要求验证或限制了请求，请在 App 内核对签到状态')
-            const detail = Number.isSafeInteger(code) ? '（错误码 ' + code + '）' : ''
-            if (submitting) throw new CheckinError('UNCONFIRMED', '库库 AI 未确认签到结果' + detail)
-            throw new CheckinError('UNKNOWN_STATE', '未能读取库库 AI 签到信息' + detail)
-        })
-        return response.data
-    }
-    async activityId() {
-        if (!this.cookies.has('BDUSS')) throw new CheckinError('COOKIE_INVALID', '请先保存库库 AI 登录信息')
-        const result = await this.api('读取库库 AI 签到活动', 'GET', '/act/v2/api/conf', { conf_key: 'kukuSignConf' })
-        const config = result.data?.[0]?.conf_value
-        const tid = config?.activityTid
-        if (!(typeof tid === 'string' || Number.isSafeInteger(tid)) || !/^[1-9]\d{0,19}$/.test(tid)) {
-            throw new CheckinError('UNKNOWN_STATE', '未能获取库库 AI 签到活动 ID')
-        }
-        const now = Date.now()
-        if (now < Date.parse(config.startTime + '+08:00')) throw new CheckinError('ACTIVITY_PENDING', '库库 AI 签到活动尚未开始')
-        if (now > Date.parse(config.endTime + '+08:00')) throw new CheckinError('ACTIVITY_ENDED', '库库 AI 签到活动已结束')
-        return tid
-    }
-    async calendar(tid) {
-        const { data } = await this.api('读取库库 AI 签到日历', 'POST', '/act/v2/kukuai30/homepage', { tid })
-        if (typeof data?.signed_today !== 'boolean') throw new CheckinError('UNKNOWN_STATE', '未能确认库库 AI 今日签到状态')
-        const counters = {}
-        if (Number.isSafeInteger(data.total_days)) counters.lxtdays = data.total_days
-        if (Number.isSafeInteger(data.continuous_days)) counters.lxdays = data.continuous_days
-        return { account: this.config.account, signed: data.signed_today, counters }
-    }
-    async inspect() {
-        return this.calendar(await this.activityId())
-    }
-    async execute({ beforePost }) {
-        const tid = await this.activityId()
-        const before = await this.calendar(tid)
-        if (before.signed) return { status: 'skipped', message: '库库 AI 今日已签到', checkinPosts: 0, before: before.counters }
-        const params = { tid, js_env: 'h5', app: 'android', clienttype: 404 }
-        await beforePost()
-        this.reserveTrace('POST', KUKU_SIGN_PATH, 'application/json', Object.keys(params))
-        const submitted = await this.api('提交库库 AI 签到', 'POST', KUKU_SIGN_PATH, params)
-        const after = await this.calendar(tid)
-        if (!after.signed) throw new CheckinError('UNCONFIRMED', '库库 AI 签到已提交，回查未确认成功，请在 App 内核对')
-        const alreadySigned = submitted.errno === 10152
-        return {
-            status: alreadySigned ? 'skipped' : 'success',
-            message: alreadySigned ? '库库 AI 今日已签到' : '库库 AI 签到成功',
-            checkinPosts: 1, before: before.counters, after: after.counters
-        }
     }
 }
 

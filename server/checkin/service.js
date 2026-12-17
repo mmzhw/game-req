@@ -189,9 +189,6 @@ export class CheckinService {
         const newCookie = authMode === 'cookie' && typeof input.cookie === 'string' && input.cookie.trim()
         const newPassword = this.site.supportsPassword && typeof input.password === 'string' && input.password
         if (newCookie) cookie = [...this.site.parseCookie(newCookie)].map(([key, value]) => key + '=' + value).join('; ')
-        if (this.site.id === 'kuku' && cookie && !newCookie && account !== this.config.account) {
-            throw new CheckinError('CONFIG_INVALID', '切换库库 AI 账号时请重新导入 HAR 或填写 Cookie')
-        }
         if (newPassword) {
             if (this.site.parsePassword) password = this.site.parsePassword(input.password)
             else {

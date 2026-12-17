@@ -92,13 +92,6 @@ const router = createRouter({
             meta: { title: 'VR玩吧签到', breadcrumbParent: 'checkin' }
         },
         {
-            path: '/checkin/kuku',
-            name: 'checkin-kuku',
-            component: () => import('@/views/CheckinConfig.vue'),
-            props: { provider: 'kuku' },
-            meta: { title: '库库 AI 签到', breadcrumbParent: 'checkin' }
-        },
-        {
             path: '/dxlzz',
             name: 'dxlzz',
             component: () => import('@/views/SaveFileEditDxlzz.vue'),
