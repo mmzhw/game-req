@@ -235,7 +235,7 @@ export class CheckinService {
             if (error.code !== 'ENOENT') throw error
             try {
                 const stat = await fs.stat(file + '.lock')
-                return { date, account, status: 'running', phase: 'reserved', source: 'scheduled', startedAt: stat.birthtime.toISOString(), checkinPosts: 0, message: '已有执行锁，等待结果确认' }
+                return { date, account, status: 'running', phase: 'reserved', source: 'scheduled', startedAt: stat.birthtime.toISOString(), checkinPosts: 0, message: '检测到执行锁文件，尚无执行记录' }
             } catch (lockError) {
                 if (lockError.code === 'ENOENT') return null
                 throw lockError
@@ -505,6 +505,7 @@ export class CheckinService {
             } finally {
                 if (client.submissionTrace) record.submissionTrace = client.submissionTrace
                 if (client.diagnostics?.length) record.diagnostics = client.diagnostics
+                if (client.exchanges?.length) record.exchanges = client.exchanges.slice(-40)
             }
             Object.assign(record, result, { phase: 'finished', finishedAt: this.clock().toISOString() })
             await this.finishRecord(file, record, draw)
@@ -515,9 +516,10 @@ export class CheckinService {
             record.status = record.checkinPosts ? 'unconfirmed' : 'failed'
             record.phase = 'finished'
             record.finishedAt = this.clock().toISOString()
-            record.code = error instanceof CheckinError ? error.code : 'INTERNAL'
+            record.code = error instanceof CheckinError ? error.code : (error?.code || error?.name || 'INTERNAL')
             if (error instanceof CheckinError && Number.isInteger(error.httpStatus)) record.httpStatus = error.httpStatus
-            record.message = error instanceof CheckinError ? error.message : draw && record.checkinPosts ? '抽奖已尝试提交，但未确认结果，请到 FNAT 核对开奖记录' : `${action}服务异常，请查看服务日志`
+            record.message = error instanceof CheckinError ? error.message : (error?.message || String(error))
+            if (!(error instanceof CheckinError) && typeof error?.stack === 'string') record.errorStack = error.stack.slice(0, 4000)
             await this.finishRecord(file, record, draw)
             return { duplicate: false, record }
         } finally {
@@ -577,7 +579,7 @@ export function registerCheckinRoutes(router, service, otherSites = []) {
             ctx.body = await handler(ctx)
         } catch (error) {
             ctx.status = error.code === 'BUSY' ? 409 : error instanceof CheckinError ? 400 : 500
-            ctx.body = { error: error instanceof CheckinError ? error.message : '签到配置读取或保存失败', code: error.code || 'INTERNAL', ...(ctx.path.endsWith('/inspect') && error instanceof CheckinError && error.inspectionDiagnostic ? { diagnostic: { ...error.inspectionDiagnostic, checkedAt: new Date().toISOString() } } : {}) }
+            ctx.body = { error: error?.message || String(error), code: error.code || error.name || 'INTERNAL', ...(ctx.path.endsWith('/inspect') && error instanceof CheckinError && error.inspectionDiagnostic ? { diagnostic: { ...error.inspectionDiagnostic, checkedAt: new Date().toISOString() } } : {}) }
         }
     }
     router.get(

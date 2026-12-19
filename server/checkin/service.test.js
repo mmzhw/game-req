@@ -265,7 +265,7 @@ test('legacy VR Play environment rejection allows one guarded manual compensatio
     assert.equal(posts, 1)
 })
 
-test('final request trace records the actual redirect and empty body without credentials', async (t) => {
+test('final request trace records the real request, redirect and empty body', async (t) => {
     const action = '/plugin.php?id=k_misign:sign&operation=qiandao&formhash=secret987'
     const data = new URLSearchParams({ 'clicaptcha-submit-info': 'private-test-verification', fingerprint }).toString()
     const client = new LaowangClient({ cookie, fingerprint }, axios)
@@ -285,14 +285,23 @@ test('final request trace records the actual redirect and empty body without cre
     }
     await client.request(action, { method: 'POST', data, final: true })
     const trace = client.submissionTrace
-    assert.deepEqual(trace.request, { method: 'POST', url: 'https://laowang.vip/plugin.php?id=k_misign:sign&operation=qiandao&formhash=[已隐藏]', contentType: 'application/x-www-form-urlencoded', fields: ['clicaptcha-submit-info', 'fingerprint'] })
-    assert.deepEqual(trace.response, { status: 302, location: 'https://laowang.vip/sign.php', contentType: 'text/html', body: { bytes: 0, kind: 'empty' } })
-    for (const secret of ['secret987', 'private-test-auth', 'private-test-verification', fingerprint, 'server-private']) assert.ok(!JSON.stringify(trace).includes(secret))
+    assert.equal(trace.request.method, 'POST')
+    assert.equal(trace.request.url, 'https://laowang.vip/plugin.php?id=k_misign:sign&operation=qiandao&formhash=secret987')
+    assert.equal(trace.request.contentType, 'application/x-www-form-urlencoded')
+    assert.deepEqual(trace.request.fields, ['clicaptcha-submit-info=private-test-verification', `fingerprint=${fingerprint}`])
+    assert.equal(trace.request.body, data)
+    assert.equal(trace.request.headers.Cookie, undefined)
+    assert.equal(trace.response.status, 302)
+    assert.equal(trace.response.location, '/sign.php')
+    assert.equal(trace.response.contentType, 'text/html')
+    assert.deepEqual(trace.response.body, { bytes: 0, kind: 'empty' })
+    assert.equal(trace.response.headers['set-cookie'], undefined)
+    for (const secret of ['private-test-auth', 'private-test-salt', 'server-private']) assert.ok(!JSON.stringify(trace).includes(secret))
     await assert.rejects(() => client.request(action, { method: 'POST', data, final: true }), { code: 'DUPLICATE_POST' })
     assert.equal(calls, 1)
 })
 
-test('blocked submission persists sanitized response and step diagnostics across restart', async (t) => {
+test('blocked submission persists the real response and step diagnostics across restart', async (t) => {
     const action = '/plugin.php?id=k_misign:sign&operation=qiandao&formhash=secret987'
     const originalAdapter = axios.defaults.adapter
     t.after(() => {
@@ -317,7 +326,7 @@ test('blocked submission persists sanitized response and step diagnostics across
     const persisted = JSON.parse(await fs.readFile(path.join(dataDir, 'runs', recordName(account, '2026-11-24')), 'utf8'))
     assert.equal(result.record.status, 'unconfirmed')
     assert.equal(persisted.submissionTrace.response.status, 403)
-    assert.equal(persisted.submissionTrace.response.body.text, '请求被拒绝：[已隐藏] / [已隐藏]')
+    assert.equal(persisted.submissionTrace.response.body.text, '请求被拒绝：private-test-auth / secret987')
     assert.equal(persisted.network, 'direct')
     assert.equal(persisted.diagnostics.length, 1)
     assert.match(persisted.diagnostics[0].startedAt, /^\d{4}-\d{2}-\d{2}T/)
@@ -342,7 +351,7 @@ test('initial login check records its failure and HTTP response without a submis
     assert.equal(client.submissionTrace, null)
 })
 
-test('final request trace distinguishes a timeout from a response and omits HTML containing session data', async (t) => {
+test('final request trace distinguishes a timeout from a response and keeps real HTML', async (t) => {
     const action = '/plugin.php?id=k_misign:sign&operation=qiandao&formhash=secret987'
     const originalAdapter = axios.defaults.adapter
     t.after(() => {
@@ -358,7 +367,7 @@ test('final request trace distinguishes a timeout from a response and omits HTML
         throw Object.assign(new Error('hidden-adapter-message'), { code: 'ECONNABORTED' })
     }
     await assert.rejects(() => timeoutClient.request(action, { method: 'POST', final: true }), { code: 'NETWORK' })
-    assert.equal(timeoutClient.submissionTrace.error, '站点请求超时')
+    assert.equal(timeoutClient.submissionTrace.error, '站点请求失败：ECONNABORTED · hidden-adapter-message')
     assert.equal(timeoutClient.submissionTrace.response, undefined)
     axios.defaults.adapter = async (config) => ({
         status: 200,
@@ -367,8 +376,8 @@ test('final request trace distinguishes a timeout from a response and omits HTML
         config
     })
     await htmlClient.request(action, { method: 'POST', final: true })
-    assert.equal(htmlClient.submissionTrace.response.body.kind, 'omitted')
-    assert.ok(!JSON.stringify(htmlClient.submissionTrace).includes('server-private'))
+    assert.equal(htmlClient.submissionTrace.response.body.kind, 'text')
+    assert.match(htmlClient.submissionTrace.response.body.text, /server-private/)
 })
 
 test('forum retries a pre-submit failure at the next hour, including after restart', async (t) => {

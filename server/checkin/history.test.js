@@ -62,7 +62,7 @@ test('same-day failure and retry remain distinct, restart imports legacy snapsho
     const draw = await service.run('manual', true)
     assert.ok(draw.record.attemptId)
     assert.equal(service.historyPage({ kind: 'draw' }).total, 1)
-    assert.doesNotMatch(JSON.stringify(service.historyPage({ kind: 'draw' })), /private-upstream-value/)
+    assert.match(JSON.stringify(service.historyPage({ kind: 'draw' })), /private-upstream-value/)
 
     const legacy = { date: '2026-12-04', account, startedAt: '2026-12-03T16:00:00Z', status: 'success', phase: 'finished', checkinPosts: 1, submissionTrace: {
         request: { method: 'POST', url: 'https://fixture.invalid/submit?token=private-query', fields: ['token'] },
@@ -77,8 +77,9 @@ test('same-day failure and retry remain distinct, restart imports legacy snapsho
     const history = restarted.historyPage()
     assert.equal(history.total, 4)
     assert.equal(history.records[2].attemptId.startsWith('legacy-'), true)
-    assert.equal(history.records[2].submissionTrace.request.url, 'https://fixture.invalid/submit')
-    assert.doesNotMatch(JSON.stringify(history), /private-query|private-location|private-body|fixture-password/)
+    assert.equal(history.records[2].submissionTrace.request.url, 'https://fixture.invalid/submit?token=private-query')
+    assert.match(JSON.stringify(history), /private-query|private-location|private-body/)
+    assert.doesNotMatch(JSON.stringify(history), /fixture-password/)
     assert.equal(history.records[3].status, 'unconfirmed')
     assert.equal(restarted.historyPage({ kind: 'draw' }).total, 1)
     assert.equal(mailEvents, beforeRestartMail)

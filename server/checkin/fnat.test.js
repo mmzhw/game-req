@@ -128,7 +128,8 @@ test('FNAT submits the verified free wheel exactly once, after reserving', async
     })
     assert.match((await client.draw({ beforePost: async () => { reserved = true } })).message, /10 金币/)
     assert.equal(posts, 1)
-    assert.doesNotMatch(JSON.stringify(client.submissionTrace), /do-not-record|test-session/)
+    assert.match(JSON.stringify(client.submissionTrace), /do-not-record/)
+    assert.doesNotMatch(JSON.stringify(client.submissionTrace), /test-session/)
 })
 
 test('FNAT never reserves exhausted, paid-only, ambiguous, or unauthorized draws', async () => {

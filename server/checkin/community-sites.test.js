@@ -143,13 +143,14 @@ test('driver community refreshes a same-path protection bootstrap in the same se
     ])
 })
 
-test('driver community reports a missing compatibility runtime and retains the initial HTTP status', async () => {
+test('driver community reports the real compatibility runtime failure and retains the initial HTTP status', async () => {
     const primary = transport(async () => ({ status: 403, headers: {}, data: '' }))
     const fallback = transport(async () => { throw Object.assign(new Error('runtime detail must not be exposed'), { code: 'PYCURL_UNAVAILABLE' }) })
     const client = new XsijisheClient({ account: 'driver', cookie: xsCookie }, primary, fallback)
     await assert.rejects(() => client.inspect(), (error) => {
         assert.equal(error.code, 'NETWORK')
-        assert.match(error.message, /未安装 PycURL/)
+        assert.match(error.message, /PYCURL_UNAVAILABLE/)
+        assert.match(error.message, /runtime detail must not be exposed/)
         assert.equal(error.inspectionDiagnostic.stage, '初始化司机社会话（兼容传输）')
         assert.equal(error.inspectionDiagnostic.transportCode, 'PYCURL_UNAVAILABLE')
         assert.equal(error.inspectionDiagnostic.initialUpstreamStatus, 403)
@@ -211,13 +212,14 @@ test('driver community reserves its single write and confirms by readback', asyn
     assert.equal(result.status, 'success')
     assert.equal(order[0], 'reserved')
     assert.match(order[1], /operation=qiandao/)
-    assert.doesNotMatch(JSON.stringify(client.submissionTrace), /test-auth|test-salt|abcd1234/)
+    assert.match(JSON.stringify(client.submissionTrace), /formhash=abcd1234/)
+    assert.doesNotMatch(JSON.stringify(client.submissionTrace), /test-auth|test-salt/)
 })
 
 test('welfare client extracts formhash, reserves once, submits and confirms counters', async () => {
     const unsigned = '<a href="x?formhash=abc123">签到</a><p>今天签到了吗？</p>'
     const currentUnsigned = '<table><th>累计签到</th><td>0</td></table><a href="plugin.php?id=fx_checkin:checkin&formhash=abc123">签到</a><h5>我的签到</h5><span class="label">今天未签到</span><ul><li>连签:<span>1</span>天,累计:<span>1122</span>天</li></ul>'
-    const signed = '<a href="member.php?mod=logging&amp;action=logout">退出</a><script>window.chat={"loginUrl":"member.php?mod=logging&action=login"}</script><p>累计签到 <b>18</b></p><p>已连续签到 <b>5</b></p>'
+    const signed = '<a href="member.php?mod=logging&amp;action=logout">退出</a><script>window.chat={"loginUrl":"member.php?mod=logging&action=login"}</script><span class="label">今天已签到</span><p>累计签到 <b>18</b></p><p>已连续签到 <b>5</b></p>'
     const loggedOut = '<a href="member.php?mod=logging&amp;action=login">登录</a>'
     assert.equal(parseWnflbPage(unsigned, 'member').signed, false)
     assert.deepEqual(parseWnflbPage(currentUnsigned, 'member'), { account: 'member', signed: false, formhash: 'abc123', counters: { lxtdays: 1122, lxdays: 1 } })
@@ -285,7 +287,10 @@ test('BBXY uses the configured token, one JSON write and a verified readback', a
         'POST /api/v1/bbxy/checkin',
         'GET /api/v1/bbxy/checkin'
     ])
-    assert.deepEqual(client.submissionTrace.request, { method: 'POST', url: 'https://bbxy.buzz/api/v1/bbxy/checkin', contentType: 'application/json', fields: [] })
+    assert.equal(client.submissionTrace.request.method, 'POST')
+    assert.equal(client.submissionTrace.request.url, 'https://bbxy.buzz/api/v1/bbxy/checkin')
+    assert.equal(client.submissionTrace.request.contentType, 'application/json')
+    assert.equal(client.submissionTrace.request.headers.Authorization, undefined)
     assert.doesNotMatch(JSON.stringify(client.submissionTrace), /signed-session-token/)
 })
 
@@ -367,11 +372,12 @@ test('BBXY accepts a confirmed readback when the write response shape changes', 
     }))
     const result = await client.execute({ beforePost: async () => {} })
     assert.equal(result.status, 'success')
-    assert.equal(result.message, '百变小樱签到状态已通过回查确认')
+    assert.match(result.message, /百变小樱签到成功（已回查确认）/)
+    assert.match(result.message, /"status":"success"/)
     assert.equal(stateReads, 2)
 })
 
-test('BBXY does not expose a token reflected by the upstream response', async () => {
+test('BBXY shows the token reflected by the upstream response and keeps the real body', async () => {
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
     const token = 'reflected-session-token.'.repeat(3)
     let stateReads = 0
@@ -380,11 +386,12 @@ test('BBXY does not expose a token reflected by the upstream response', async ()
         return { status: 200, headers: {}, data: { data: { checked_in: stateReads++ > 0, date: today } } }
     }))
     const result = await client.execute({ beforePost: async () => {} })
-    assert.equal(result.message, '百变小樱签到成功')
-    assert.deepEqual(client.submissionTrace.response.body.kind, 'omitted')
-    assert.equal(client.submissionTrace.response.location, null)
-    assert.equal(client.submissionTrace.response.contentType, null)
-    assert.equal(JSON.stringify({ result, diagnostics: client.diagnostics, submissionTrace: client.submissionTrace }).includes(token), false)
+    assert.ok(result.message.startsWith('百变小樱签到成功（已回查确认）'))
+    assert.ok(result.message.includes(token))
+    assert.equal(client.submissionTrace.response.body.kind, 'text')
+    assert.match(client.submissionTrace.response.body.text, new RegExp(token.replace(/\./g, '\\.')))
+    assert.equal(client.submissionTrace.response.location, `/user?token=${token}`)
+    assert.equal(client.submissionTrace.response.contentType, token)
 })
 
 test('VR Play reserves AJAX check-in once, submits the page nonce and confirms by readback', async () => {
@@ -409,7 +416,8 @@ test('VR Play reserves AJAX check-in once, submits the page nonce and confirms b
     assert.equal(result.status, 'success')
     assert.match(result.message, /当前积分 128/)
     assert.deepEqual(order, ['GET /user/balance', 'reserved', 'POST /wp-admin/admin-ajax.php', 'GET /user/balance'])
-    assert.doesNotMatch(JSON.stringify(client.submissionTrace), /test-session|nonce123/)
+    assert.match(JSON.stringify(client.submissionTrace), /nonce123/)
+    assert.doesNotMatch(JSON.stringify(client.submissionTrace), /test-session/)
 })
 
 test('VR Play fails closed when AJAX does not explicitly confirm check-in', async () => {

@@ -4,6 +4,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent'
 import { CheckinError } from './laowang.js'
 import { createBrowserHttpTransport } from './browser-http.js'
 import { createPycurlHttpTransport } from './pycurl-http.js'
+import { pushExchange, requestTrace, sentFields, traceData, visibleHeaders } from './request-log.js'
 
 export const XSIJISHE_SITE = 'https://xsijishe.net'
 export const WNFLB_SITE = 'https://www.wnflb2023.com'
@@ -62,21 +63,29 @@ export function parseVrwanbaCookie(value) {
     return cookies
 }
 
-function responseBody(data) {
-    const safe = data && typeof data === 'object'
-        ? Object.fromEntries(['success', 'code', 'msg', 'message'].filter((key) => ['boolean', 'number', 'string'].includes(typeof data[key])).map((key) => [key, String(data[key]).slice(0, 160)]))
-        : null
-    const text = safe && Object.keys(safe).length ? JSON.stringify(safe) : ''
-    return { bytes: Buffer.byteLength(typeof data === 'string' ? data : JSON.stringify(data ?? '')), kind: text ? 'text' : 'omitted', ...(text ? { text } : {}) }
+const brief = (value, limit = 400) => {
+    const text = typeof value === 'string' ? value : JSON.stringify(value ?? null)
+    return text.length > limit ? text.slice(0, limit) + '…' : text
 }
 
-const TRANSPORT_FAILURES = new Map([
-    ['PROXY_CONNECT', '无法通过已配置的代理建立连接'],
-    ['PYCURL_RUNTIME', '兼容传输所需的 Python 无法启动'],
-    ['PYCURL_UNAVAILABLE', '当前 Python 未安装 PycURL，无法使用兼容传输'],
-    ['PYCURL_FAILED', 'PycURL 请求执行失败'],
-    ['PYCURL_INVALID', 'PycURL 返回了无效结果']
-])
+function responseTrace(response) {
+    const contentType = response?.headers?.['content-type'] || null
+    return {
+        status: response?.status,
+        location: response?.headers?.location || null,
+        contentType,
+        headers: visibleHeaders(response?.headers || {}),
+        body: traceData(response?.data, contentType)
+    }
+}
+
+function requestBodyText(body) {
+    if (typeof body === 'string') return body
+    if (body instanceof URLSearchParams) return body.toString()
+    if (body instanceof FormData) return undefined
+    if (body && typeof body === 'object' && !Buffer.isBuffer(body)) return JSON.stringify(body)
+    return undefined
+}
 
 function isDriverChallenge(response) {
     return /^challenge$/i.test(response?.headers?.['cf-mitigated'] || '') ||
@@ -105,7 +114,7 @@ function driverAccessError(response) {
     const error = new CheckinError(
         cloudflareChallenge ? 'ACCESS_BLOCKED' : 'HTTP_ERROR',
         cloudflareChallenge
-            ? '司机社返回 Cloudflare 验证页面'
+            ? `司机社返回 Cloudflare 验证页面（HTTP ${response?.status ?? '未知'}${title ? `，标题：${title}` : ''}）`
             : `司机社初始化请求被拒绝（HTTP 403${title ? `，页面标题：${title}` : ''}）`
     )
     error.httpStatus = Number(response?.status) || 0
@@ -131,6 +140,9 @@ class SiteClient {
         this.cookies = cookieParser && config.cookie ? cookieParser(config.cookie) : new Map()
         this.agent = config.proxy ? new HttpsProxyAgent(config.proxy) : undefined
         this.diagnostics = []
+        this.exchanges = []
+        this.submissionTrace = null
+        this.currentStep = null
     }
     cookieHeader() {
         return [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; ')
@@ -144,12 +156,14 @@ class SiteClient {
     }
     async step(name, task) {
         const started = Date.now()
+        const previousStep = this.currentStep
+        this.currentStep = name
         try {
             const result = await task()
             this.diagnostics.push({ name, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, outcome: 'ok', ...(Number.isInteger(result?.status) ? { httpStatus: result.status } : {}) })
             return result
         } catch (error) {
-            const diagnostic = { name, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, outcome: 'error', code: error instanceof CheckinError ? error.code : 'INTERNAL', ...(Number.isInteger(error?.httpStatus) ? { httpStatus: error.httpStatus } : {}) }
+            const diagnostic = { name, startedAt: new Date(started).toISOString(), durationMs: Date.now() - started, outcome: 'error', code: error instanceof CheckinError ? error.code : 'INTERNAL', error: error?.message || String(error), ...(Number.isInteger(error?.httpStatus) ? { httpStatus: error.httpStatus } : {}) }
             this.diagnostics.push(diagnostic)
             if (error instanceof CheckinError && !error.inspectionDiagnostic) {
                 error.inspectionDiagnostic = {
@@ -161,6 +175,8 @@ class SiteClient {
                 }
             }
             throw error
+        } finally {
+            this.currentStep = previousStep
         }
     }
     updateCookies(response) {
@@ -177,6 +193,21 @@ class SiteClient {
     async request(method, path, { body, headers = {}, params, statuses = [200], referer = this.site + '/', validateResponse = true } = {}) {
         const url = new URL(path, this.site)
         if (url.origin !== this.site) throw new CheckinError('REQUEST_INVALID', '签到请求目标不受支持')
+        if (params && typeof params === 'object') {
+            for (const [name, value] of Object.entries(params)) {
+                if (value !== undefined && value !== null) url.searchParams.append(name, String(value))
+            }
+        }
+        const contentType = headers['Content-Type'] || headers['content-type'] || null
+        const exchange = pushExchange(this, {
+            step: this.currentStep,
+            request: requestTrace({
+                method, url: url.href, contentType,
+                headers: visibleHeaders({ 'User-Agent': this.userAgent, ...(referer ? { Referer: referer } : {}), ...headers }),
+                fields: sentFields(method.toUpperCase(), url.href, body),
+                body: requestBodyText(body)
+            })
+        })
         let response
         try {
             response = await this.transport.request({
@@ -196,11 +227,13 @@ class SiteClient {
             })
         } catch (error) {
             const code = error?.code
-            const transportMessage = TRANSPORT_FAILURES.get(code)
-            const failure = new CheckinError('NETWORK', transportMessage || (code === 'ECONNABORTED' ? '站点请求超时' : '无法连接签到站点'))
-            if (transportMessage) failure.inspectionDetails = { transportCode: code }
+            const message = `站点请求失败：${code || error?.name || 'ERROR'} · ${error?.message || String(error)}`
+            exchange.error = message
+            const failure = new CheckinError('NETWORK', message)
+            if (code) failure.inspectionDetails = { transportCode: code }
             throw failure
         }
+        exchange.response = responseTrace(response)
         this.updateCookies(response)
         if (validateResponse) this.checkResponse(response)
         if (response.status >= 300 && response.status < 400) throw new CheckinError('SESSION_EXPIRED', '登录态已失效，请重新获取登录信息')
@@ -211,19 +244,17 @@ class SiteClient {
         }
         return response
     }
-    reserveTrace(method, path, contentType, fields = []) {
+    reserveTrace(method, path, contentType, body) {
         const url = new URL(path, this.site)
-        this.submissionTrace = { request: { method, url: url.origin + url.pathname, contentType, fields } }
+        this.submissionTrace = {
+            request: requestTrace({ method, url: url.href, contentType, fields: sentFields(method.toUpperCase(), url.href, body), body: requestBodyText(body) })
+        }
     }
-    finishTrace(response, { sensitive = false } = {}) {
-        const body = sensitive
-            ? { bytes: Buffer.byteLength(typeof response.data === 'string' ? response.data : JSON.stringify(response.data ?? '')), kind: 'omitted' }
-            : responseBody(response.data)
-        this.submissionTrace.response = {
-            status: response.status,
-            location: sensitive ? null : response.headers?.location || null,
-            contentType: sensitive ? null : response.headers?.['content-type'] || null,
-            body
+    finishTrace(response) {
+        const last = [...(this.exchanges || [])].reverse().find((item) => item.response)
+        this.submissionTrace = {
+            ...(this.submissionTrace || {}),
+            ...(last ? { request: last.request, response: last.response } : { response: responseTrace(response) })
         }
     }
 }
@@ -297,7 +328,7 @@ export class XsijisheClient extends SiteClient {
         if (before.signed) return { status: 'skipped', message: '司机社今日已签到', checkinPosts: 0, before: before.counters }
         await beforePost()
         const path = `/plugin.php?id=k_misign:sign&operation=qiandao&formhash=${encodeURIComponent(before.formhash)}&format=empty&inajax=1&ajaxtarget=JD_sign`
-        this.reserveTrace('GET', path, 'none', ['id', 'operation', 'formhash', 'format', 'inajax', 'ajaxtarget'])
+        this.reserveTrace('GET', path, 'none')
         const submitted = await this.request('GET', path, {
             referer: XSIJISHE_SIGN_PAGE,
             headers: { 'X-Requested-With': 'XMLHttpRequest' }
@@ -305,7 +336,7 @@ export class XsijisheClient extends SiteClient {
         this.finishTrace(submitted)
         const after = await this.page(false)
         if (!after.signed) throw new CheckinError('UNCONFIRMED', '司机社签到请求已发送，但回查未确认成功')
-        return { status: 'success', message: `司机社签到成功，排名 ${after.counters.rank}`, checkinPosts: 1, before: before.counters, after: after.counters }
+        return { status: 'success', message: `司机社签到成功，排名 ${after.counters?.rank ?? '未读取'}`, checkinPosts: 1, before: before.counters, after: after.counters }
     }
 }
 
@@ -318,8 +349,8 @@ export function parseWnflbPage(html, account) {
     const signedLabel = /(?:今天|今日)已签到/.test(mine)
     const total = mine.match(/(?:累计签到|累计:)(?:\s|<[^>]+>)*(\d+)/)?.[1]
     const days = mine.match(/(?:已连续签到|连签:)(?:\s|<[^>]+>)*(\d+)/)?.[1]
-    const signed = signedLabel || (!unsigned && !!total && !!days)
-    if (unsigned === signed) throw new CheckinError('UNKNOWN_STATE', '未能确认万能福利吧今日签到状态')
+    const signed = signedLabel && !unsigned
+    if (unsigned === signedLabel) throw new CheckinError('UNKNOWN_STATE', '未能确认万能福利吧今日签到状态')
     if (unsigned && !formhash) throw new CheckinError('CSRF_MISSING', '未获取到万能福利吧签到验证字段')
     return { account, signed, formhash, counters: total && days ? { lxtdays: Number(total), lxdays: Number(days) } : null }
 }
@@ -343,12 +374,18 @@ export class WnflbClient extends SiteClient {
         if (before.signed) return { status: 'skipped', message: '万能福利吧今日已签到', checkinPosts: 0, before: before.counters }
         await beforePost()
         const path = `/plugin.php?id=fx_checkin%3Acheckin&formhash=${encodeURIComponent(before.formhash)}&${encodeURIComponent(before.formhash)}=&infloat=yes&handlekey=fx_checkin&inajax=1&ajaxtarget=fwin_content_fx_checkin`
-        this.reserveTrace('GET', path, 'none', ['id', 'formhash', 'infloat', 'handlekey', 'inajax', 'ajaxtarget'])
+        this.reserveTrace('GET', path, 'none')
         const submitted = await this.request('GET', path, { referer: WNFLB_SITE + '/plugin.php?id=fx_checkin%3Alist' })
         this.finishTrace(submitted)
         const after = await this.page()
         if (!after.signed) throw new CheckinError('UNCONFIRMED', '万能福利吧签到请求已发送，但回查未确认成功')
-        return { status: 'success', message: `万能福利吧签到成功，累计 ${after.counters.lxtdays} 天`, checkinPosts: 1, before: before.counters, after: after.counters }
+        return {
+            status: 'success',
+            message: after.counters
+                ? `万能福利吧签到成功，累计 ${after.counters.lxtdays} 天，连续 ${after.counters.lxdays} 天`
+                : '万能福利吧签到成功，回查页面未读取到累计/连续天数',
+            checkinPosts: 1, before: before.counters, after: after.counters
+        }
     }
 }
 
@@ -377,7 +414,7 @@ export class VrmooClient extends SiteClient {
             throw rejected
         }
         const token = response.data?.token
-        if (typeof token !== 'string' || token.length < 20 || token.length > 8192) throw new CheckinError('LOGIN_FAILED', 'VR魔趣网账号密码登录失败')
+        if (typeof token !== 'string' || token.length < 20 || token.length > 8192) throw new CheckinError('LOGIN_FAILED', `VR魔趣网登录响应中没有有效 token：${brief(response.data)}`)
         this.token = token
         return { account: this.config.account, displayName: response.data?.name || response.data?.user_display_name || this.config.account }
     }
@@ -401,13 +438,13 @@ export class VrmooClient extends SiteClient {
         const before = await this.state()
         if (before.signed) return { status: 'skipped', message: 'VR魔趣网今日已签到', checkinPosts: 0 }
         await beforePost()
-        this.reserveTrace('POST', '/wp-json/b2/v1/userMission', 'none', [])
+        this.reserveTrace('POST', '/wp-json/b2/v1/userMission', 'none')
         const submitted = await this.mission('/wp-json/b2/v1/userMission')
         this.finishTrace(submitted)
         const after = await this.state()
         if (!after.signed) throw new CheckinError('UNCONFIRMED', 'VR魔趣网签到请求已发送，但回查未确认成功')
         const reward = Number.isFinite(after.mission.credit) ? `，获得 ${after.mission.credit} 积分` : ''
-        return { status: 'success', message: `VR魔趣网签到成功${reward}`, checkinPosts: 1 }
+        return { status: 'success', message: `VR魔趣网签到成功${reward}，回查日期 ${after.mission.date}，累计 ${after.mission.total}`, checkinPosts: 1 }
     }
 }
 
@@ -472,9 +509,9 @@ export class BbxyClient extends SiteClient {
         const before = await this.state()
         if (before.signed) return { status: 'skipped', message: '百变小樱今日已签到', checkinPosts: 0 }
         await beforePost()
-        this.reserveTrace('POST', '/api/v1/bbxy/checkin', 'application/json', [])
+        this.reserveTrace('POST', '/api/v1/bbxy/checkin', 'application/json', '{}')
         const submitted = await this.api('POST', '/api/v1/bbxy/checkin', { body: {}, stage: '提交百变小樱签到' })
-        this.finishTrace(submitted, { sensitive: true })
+        this.finishTrace(submitted)
         const result = bbxyData(submitted)
         const code = typeof result?.code === 'string' ? result.code : ''
         const rewardMessage = bbxyRewardMessage(result?.msg)
@@ -483,9 +520,7 @@ export class BbxyClient extends SiteClient {
             if (!['ok', 'already'].includes(code)) throw new CheckinError('UNCONFIRMED', '百变小樱签到结果未确认')
             throw new CheckinError('UNCONFIRMED', '百变小樱签到请求已发送，但回查未确认成功')
         }
-        const confirmedMessage = ['ok', 'already'].includes(code)
-            ? rewardMessage || (code === 'already' ? '百变小樱今日已签到' : '百变小樱签到成功')
-            : '百变小樱签到状态已通过回查确认'
+        const confirmedMessage = `百变小樱签到成功（已回查确认），提交返回：${brief(submitted.data)}${rewardMessage ? `，${rewardMessage}` : ''}`
         return { status: 'success', message: confirmedMessage, checkinPosts: 1 }
     }
 }
@@ -520,7 +555,7 @@ export class VrwanbaClient extends SiteClient {
         if (before.signed) return { status: 'skipped', message: 'VR玩吧今日已签到', checkinPosts: 0 }
         await beforePost()
         const body = new URLSearchParams({ action: 'user_checkin', _wpnonce: before.nonce }).toString()
-        this.reserveTrace('POST', '/wp-admin/admin-ajax.php', 'application/x-www-form-urlencoded', ['action', '_wpnonce'])
+        this.reserveTrace('POST', '/wp-admin/admin-ajax.php', 'application/x-www-form-urlencoded', body)
         const submitted = await this.step('提交 VR玩吧签到', () => this.request('POST', '/wp-admin/admin-ajax.php', {
             body,
             headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Requested-With': 'XMLHttpRequest', Origin: VRWANBA_SITE },
@@ -529,10 +564,10 @@ export class VrwanbaClient extends SiteClient {
         this.finishTrace(submitted)
         const message = String(submitted.data?.msg || submitted.data?.data?.msg || '')
         if (!/签到成功|签到完成|(?:今日|今天)?已(?:经)?签到|已经签过到/.test(message)) {
-            throw new CheckinError('UNCONFIRMED', `VR玩吧未确认签到成功：${message.slice(0, 80) || '空响应'}`)
+            throw new CheckinError('UNCONFIRMED', `VR玩吧签到未确认，平台返回：${message || brief(submitted.data)}`)
         }
         const after = await this.balance()
         if (!after.signed) throw new CheckinError('UNCONFIRMED', 'VR玩吧签到请求已发送，但回查未确认成功')
-        return { status: 'success', message: `VR玩吧：${message.slice(0, 120)}，当前积分 ${after.points}`, checkinPosts: 1 }
+        return { status: 'success', message: `VR玩吧：${message}，当前积分 ${after.points}`, checkinPosts: 1 }
     }
 }

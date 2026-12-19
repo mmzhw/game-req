@@ -4,6 +4,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent'
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createBrowserHttpTransport } from './browser-http.js'
+import { pushExchange, requestTrace, sentFields, traceBody, visibleHeaders } from './request-log.js'
 
 export const SITE = 'https://laowang.vip'
 export const SIGN_PAGE = '/plugin.php?id=k_misign:sign'
@@ -42,40 +43,6 @@ function checkedAction(value) {
     const url = new URL(decodeAttribute(value), SITE)
     if (url.origin !== SITE || url.pathname !== '/plugin.php' || url.searchParams.get('id') !== 'k_misign:sign' || url.searchParams.get('operation') !== 'qiandao' || !/^[a-z0-9]{4,64}$/i.test(url.searchParams.get('formhash') || '')) throw new CheckinError('PAGE_CHANGED', '签到地址发生变化，已停止提交')
     return url.href
-}
-
-function traceUrl(value) {
-    const url = new URL(value, SITE)
-    if (url.origin !== SITE || !['/', '/plugin.php', '/sign.php', '/member.php'].includes(url.pathname)) return '[已隐藏]'
-    const query = [...url.searchParams].map(([name, value]) => {
-        if ((name === 'id' && value === 'k_misign:sign') || (name === 'operation' && value === 'qiandao')) return name + '=' + value
-        return (['id', 'operation', 'formhash', 'format', 'inajax', 'ajaxtarget'].includes(name) ? name : '参数') + '=[已隐藏]'
-    })
-    return url.origin + url.pathname + (query.length ? '?' + query.join('&') : '')
-}
-
-function traceLocation(value) {
-    if (!value) return null
-    try {
-        return traceUrl(value)
-    } catch {
-        return '[已隐藏]'
-    }
-}
-
-const TRACE_BODY_LIMIT = 2048
-function traceBody(body, contentType, secrets) {
-    const bytes = body.length
-    if (!bytes) return { bytes, kind: 'empty' }
-    if (contentType !== 'text/plain' || bytes > 8192) return { bytes, kind: 'omitted' }
-    let text = body.toString('utf8')
-    if (/[<>]|\uFFFD/.test(text) || [...text].some((char) => char.charCodeAt(0) < 32 && !'\n\r\t'.includes(char))) return { bytes, kind: 'omitted' }
-    for (const secret of secrets) {
-        if (!secret) continue
-        for (const value of new Set([secret, encodeURIComponent(secret)])) text = text.replaceAll(value, '[已隐藏]')
-    }
-    if (/(?:cookie|authorization|password|token|formhash|session|secret|saltkey|fingerprint|captcha|_auth)\s*["']?\s*[:=]|\b[A-Za-z0-9+/_%-]{24,}={0,2}/i.test(text.replaceAll('[已隐藏]', ''))) return { bytes, kind: 'omitted' }
-    return { bytes, kind: 'text', text: text.slice(0, TRACE_BODY_LIMIT), truncated: text.length > TRACE_BODY_LIMIT }
 }
 
 export function parsePage(html, account) {
@@ -180,6 +147,8 @@ export class LaowangClient {
         this.postSent = false
         this.submissionTrace = null
         this.diagnostics = []
+        this.exchanges = []
+        this.currentStep = null
     }
     cookieHeader() {
         return [...this.cookies].map(([k, v]) => k + '=' + v).join('; ')
@@ -190,6 +159,8 @@ export class LaowangClient {
     async step(name, task) {
         const started = Date.now()
         const trace = { name, startedAt: new Date(started).toISOString() }
+        const previousStep = this.currentStep
+        this.currentStep = name
         try {
             const result = await task()
             trace.outcome = result?.status >= 400 ? 'error' : 'ok'
@@ -198,9 +169,11 @@ export class LaowangClient {
         } catch (error) {
             trace.outcome = 'error'
             trace.code = error instanceof CheckinError ? error.code : 'INTERNAL'
+            trace.error = error?.message || String(error)
             if (Number.isInteger(error?.httpStatus)) trace.httpStatus = error.httpStatus
             throw error
         } finally {
+            this.currentStep = previousStep
             this.diagnostics.push({ ...trace, durationMs: Math.max(0, Date.now() - started) })
         }
     }
@@ -212,19 +185,26 @@ export class LaowangClient {
             if ((method === 'POST') !== final || (final && this.postSent)) throw new CheckinError('DUPLICATE_POST', '已拦截重复签到提交')
         } else if (final) throw new CheckinError('BAD_ROUTE', '提交地址校验失败')
         const contentType = 'application/x-www-form-urlencoded'
-        const sentCookies = final ? [...this.cookies.values()] : []
+        const fields = sentFields(method, url.href, data)
+        const headers = { 'User-Agent': USER_AGENT, Accept: '*/*', Referer: SITE + SIGN_PAGE, ...(method === 'POST' ? { Origin: SITE, 'Content-Type': contentType } : {}) }
+        const exchange = {
+            step: this.currentStep,
+            request: requestTrace({ method, url: url.href, contentType: method === 'POST' ? contentType : null, headers: visibleHeaders(headers), fields, body: method === 'POST' && typeof data === 'string' ? data : undefined })
+        }
+        pushExchange(this, exchange)
         if (final) {
-            this.submissionTrace = {
-                request: { method, url: traceUrl(url), contentType, fields: [...new URLSearchParams(data).keys()].map((name) => (['clicaptcha-submit-info', 'fingerprint'].includes(name) ? name : '参数')) }
-            }
+            this.submissionTrace = { request: exchange.request }
             this.postSent = true
         }
         let response
         try {
-            response = await this.transport.request({ url: url.href, method, data, signal: this.config.signal, timeout: 15000, maxRedirects: 0, responseType: 'arraybuffer', maxContentLength: 4 * 1024 * 1024, maxBodyLength: 32768, validateStatus: () => true, headers: { 'User-Agent': USER_AGENT, Accept: '*/*', Cookie: this.cookieHeader(), Referer: SITE + SIGN_PAGE, ...(method === 'POST' ? { Origin: SITE, 'Content-Type': contentType } : {}) } })
+            response = await this.transport.request({ url: url.href, method, data, signal: this.config.signal, timeout: 15000, maxRedirects: 0, responseType: 'arraybuffer', maxContentLength: 4 * 1024 * 1024, maxBodyLength: 32768, validateStatus: () => true, headers: { ...headers, Cookie: this.cookieHeader() } })
         } catch (error) {
-            const networkError = new CheckinError('NETWORK', error.code === 'ECONNABORTED' ? '站点请求超时' : '站点网络连接失败（' + (error.code || 'UNKNOWN') + '）')
-            if (final) this.submissionTrace.error = networkError.message
+            const message = '站点请求失败：' + (error?.code || error?.name || 'ERROR') + ' · ' + (error?.message || String(error))
+            exchange.error = message
+            const networkError = new CheckinError('NETWORK', message)
+            networkError.httpStatus = Number.isInteger(error?.status) ? error.status : undefined
+            if (final) this.submissionTrace.error = message
             throw networkError
         }
         for (const item of response.headers['set-cookie'] || []) {
@@ -237,14 +217,16 @@ export class LaowangClient {
         }
         const body = Buffer.from(response.data),
             text = body.toString('utf8')
+        const responseTrace = {
+            status: response.status,
+            location: response.headers.location || null,
+            contentType: response.headers['content-type'] || null,
+            headers: visibleHeaders(response.headers),
+            body: traceBody(body, response.headers['content-type'])
+        }
+        exchange.response = responseTrace
         if (final) {
-            const mime = String(response.headers['content-type'] || '').match(/^[a-z0-9.+-]+\/[a-z0-9.+-]+/i)?.[0]?.toLowerCase() || null
-            this.submissionTrace.response = {
-                status: response.status,
-                location: traceLocation(response.headers.location),
-                contentType: mime,
-                body: traceBody(body, mime, [...sentCookies, ...this.cookies.values(), ...url.searchParams.getAll('formhash'), ...new URLSearchParams(data).values()])
-            }
+            this.submissionTrace.response = responseTrace
         }
         if (response.status === 403) throw Object.assign(new CheckinError('ACCESS_BLOCKED', '站点拒绝访问（403），请检查网络出口或更新 Cookie'), { httpStatus: 403 })
         return { status: response.status, body, text, headers: response.headers }

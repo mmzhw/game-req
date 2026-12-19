@@ -1,11 +1,11 @@
 import axios from 'axios'
-import { Buffer } from 'node:buffer'
 import { spawn } from 'node:child_process'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { HttpsProxyAgent } from 'https-proxy-agent'
 import { CheckinError } from './laowang.js'
 import { transientHttpStatus } from './retry.js'
+import { pushExchange, requestTrace, sentFields, traceData, visibleHeaders } from './request-log.js'
 
 export const FNAT_SITE = 'https://frp.fnat.cc'
 const PAGE = '/console/Sign'
@@ -16,6 +16,10 @@ const LOGIN_PAGE = 'http://frp.fnat.cc/auth/login/'
 const LOGIN_SUBMIT = 'http://frp.fnat.cc/auth/login/login?r_u=%2F'
 const SOLVER = fileURLToPath(new URL('./geetest_solver.py', import.meta.url))
 const FNAT_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36'
+const brief = (value, limit = 400) => {
+    const text = typeof value === 'string' ? value : JSON.stringify(value ?? null)
+    return text.length > limit ? text.slice(0, limit) + '…' : text
+}
 
 export function captchaFailure(stderr) {
     let detail = null
@@ -107,6 +111,8 @@ export class FnatClient {
         this.agent = config.proxy ? new HttpsProxyAgent(config.proxy) : undefined
         this.transport = transport
         this.captchaSolver = captchaSolver
+        this.exchanges = []
+        this.submissionTrace = null
     }
     cookieHeader() {
         return this.sessionId ? 'PHPSESSID=' + this.sessionId : ''
@@ -128,6 +134,16 @@ export class FnatClient {
     }
     async send(method, url, options = {}, body) {
         const cookie = this.cookieHeader()
+        const contentType = options.headers?.['Content-Type'] || options.headers?.['content-type'] || null
+        const exchange = pushExchange(this, {
+            step: options.step || null,
+            request: requestTrace({
+                method, url, contentType,
+                headers: visibleHeaders(options.headers || {}),
+                fields: options.includeBody === false ? [] : sentFields(method.toUpperCase(), url, body),
+                body: options.includeBody === false || typeof body !== 'string' ? undefined : body
+            })
+        })
         const requestOptions = {
             ...options,
             headers: { 'User-Agent': FNAT_USER_AGENT, ...(cookie ? { Cookie: cookie } : {}), ...(options.headers || {}) },
@@ -147,9 +163,18 @@ export class FnatClient {
                 : await this.transport.get(url, requestOptions)
         } catch (error) {
             if (error instanceof CheckinError) throw error
-            throw new CheckinError('NETWORK', 'FNAT 网络连接失败或请求超时')
+            const message = `FNAT 网络请求失败：${error?.code || error?.name || 'ERROR'} · ${error?.message || String(error)}`
+            exchange.error = message
+            throw new CheckinError('NETWORK', message)
         }
         this.updateCookies(response)
+        exchange.response = {
+            status: response.status,
+            location: response.headers?.location || null,
+            contentType: response.headers?.['content-type'] || null,
+            headers: visibleHeaders(response.headers || {}),
+            body: traceData(response.data, response.headers?.['content-type'])
+        }
         if (transientHttpStatus(response.status)) {
             throw Object.assign(new CheckinError('HTTP_ERROR', `FNAT 返回 HTTP ${response.status}`), { httpStatus: response.status })
         }
@@ -160,19 +185,9 @@ export class FnatClient {
             ...options,
             headers: { Referer: FNAT_SITE + PAGE, ...(options.headers || {}) }
         }, body)
-        if (method === 'post' && this.submissionTrace) {
-            const json = response.data
-            const safe = typeof json?.success === 'boolean' ? {
-                success: json.success,
-                need_verification: json.need_verification === true,
-                prize: typeof json.data?.prize?.name === 'string' ? json.data.prize.name.slice(0, 120) : undefined
-            } : null
-            this.submissionTrace.response = {
-                status: response.status,
-                location: null,
-                contentType: response.headers?.['content-type'] || null,
-                body: { bytes: Buffer.byteLength(JSON.stringify(json) || ''), kind: safe ? 'text' : 'omitted', text: safe ? JSON.stringify(safe, null, 2) : undefined }
-            }
+        if (this.submissionTrace && !this.submissionTrace.response) {
+            const exchange = [...this.exchanges].reverse().find((item) => item.response)
+            if (exchange) this.submissionTrace.response = exchange.response
         }
         if (response.status === 401 || (response.status >= 300 && response.status < 400 && String(response.headers?.location).includes('/auth/login'))) {
             throw expiredSession()
@@ -197,6 +212,7 @@ export class FnatClient {
             geetest_seccode: verification.pass_token
         }).toString()
         const submitted = await this.send('post', LOGIN_SUBMIT, {
+            includeBody: false,
             headers: {
                 Referer: LOGIN_PAGE,
                 'Content-Type': 'application/x-www-form-urlencoded'
@@ -210,7 +226,7 @@ export class FnatClient {
         } catch {
             loginSucceeded = false
         }
-        if (submitted.status !== 302 || !loginSucceeded) throw new CheckinError('LOGIN_FAILED', 'FNAT 账号密码登录失败，请检查密码或平台风控状态')
+        if (submitted.status !== 302 || !loginSucceeded) throw new CheckinError('LOGIN_FAILED', `FNAT 登录失败：HTTP ${submitted.status}${location ? ' · Location: ' + location : ''}`)
         if (!this.sessionId) throw new CheckinError('LOGIN_FAILED', 'FNAT 登录后未返回有效会话')
     }
     async authenticatedGet(path, options = {}) {
@@ -272,22 +288,27 @@ export class FnatClient {
             headers: { ...headers, Origin: FNAT_SITE }
         }, body)
         if (drawn?.success === false) {
-            return { status: 'failed', message: drawn.need_verification ? 'FNAT 要求实名认证，请在平台处理' : 'FNAT 拒绝免费抽奖', checkinPosts: 1 }
+            return { status: 'failed', message: `FNAT 抽奖未成功：${brief(drawn)}`, checkinPosts: 1 }
         }
         if (drawn?.success !== true || !drawn.data || typeof drawn.data !== 'object') {
             throw new CheckinError('UNCONFIRMED', 'FNAT 未返回可识别的抽奖结果')
         }
         const prize = drawn.data.prize?.name
-        return { status: 'success', message: typeof prize === 'string' && prize.trim() ? `FNAT 免费抽奖：${prize.trim().slice(0, 120)}` : 'FNAT 已确认免费抽奖完成', checkinPosts: 1 }
+        return { status: 'success', message: typeof prize === 'string' && prize.trim() ? `FNAT 免费抽奖：${prize.trim()}` : `FNAT 抽奖返回：${brief(drawn)}`, checkinPosts: 1 }
     }
     async execute({ beforePost }) {
         const state = await this.page()
         if (state.signed) return { status: 'skipped', message: 'FNAT 今日已签到', checkinPosts: 0 }
         await beforePost()
+        const url = new URL('/console/Signc/Sign', FNAT_SITE)
+        url.searchParams.set('csrf', state.csrf)
+        this.submissionTrace = {
+            request: requestTrace({ method: 'GET', url: url.href, fields: [`csrf=${state.csrf}`], headers: visibleHeaders({ Referer: FNAT_SITE + PAGE, 'X-Requested-With': 'XMLHttpRequest' }) })
+        }
         const result = await this.get('/console/Signc/Sign', { params: { csrf: state.csrf }, headers: { 'X-Requested-With': 'XMLHttpRequest' } })
         const code = String(result?.code)
-        if (code === '137') return { status: 'failed', message: 'FNAT 拒绝了签到（状态码 137）', checkinPosts: 1 }
-        if (code !== '200') throw new CheckinError('UNCONFIRMED', 'FNAT 未返回可识别的签到结果')
-        return { status: 'success', message: 'FNAT 已确认签到成功', checkinPosts: 1 }
+        if (code === '137') return { status: 'failed', message: `FNAT 签到返回：${brief(result)}`, checkinPosts: 1 }
+        if (code !== '200') throw Object.assign(new CheckinError('UNCONFIRMED', `FNAT 签到返回：${brief(result)}`), { result })
+        return { status: 'success', message: `FNAT 签到返回：${brief(result)}`, checkinPosts: 1 }
     }
 }

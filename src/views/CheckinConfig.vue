@@ -223,12 +223,13 @@ import CheckinRetryDialog from '@/components/CheckinRetryDialog.vue'
 import { retrySummary, retryLimit, retryReasons, type RetryPolicy } from '@/utils/checkin-retry'
 
 type Counters = { lxtdays?: number; lxdays?: number; lxreward?: number; lxlevel?: number; rank?: number; points?: number }
-type PlatformRequest = { method: string; url: string; contentType: string; fields: string[] }
-type ResponseBody = { bytes: number; kind: 'empty' | 'text' | 'omitted'; text?: string; truncated?: boolean }
-type PlatformResponse = { status: number; location: string | null; contentType: string | null; body: ResponseBody }
+type PlatformRequest = { method: string; url: string; contentType: string | null; fields: string[]; body?: string; headers?: Record<string, string | string[]> }
+type ResponseBody = { bytes: number; kind: 'empty' | 'text' | 'binary'; text?: string; truncated?: boolean }
+type PlatformResponse = { status: number; location: string | null; contentType: string | null; headers?: Record<string, string | string[]>; body: ResponseBody }
+type Exchange = { step?: string | null; request: PlatformRequest; response?: PlatformResponse; error?: string }
 type SubmissionTrace = { request: PlatformRequest; response?: PlatformResponse; error?: string }
-type DiagnosticStep = { name: string; startedAt: string; durationMs: number; outcome: 'ok' | 'error'; httpStatus?: number; code?: string }
-type RunRecord = { attemptId: string; attemptNumber: number; date: string; account: string; source: string; status: string; message: string; startedAt: string; finishedAt?: string; durationMs?: number; checkinPosts: number; responseStatus?: number | null; submissionTrace?: SubmissionTrace; code?: string; network?: 'direct' | 'proxy'; diagnostics?: DiagnosticStep[]; before?: Counters; after?: Counters }
+type DiagnosticStep = { name: string; startedAt: string; durationMs: number; outcome: 'ok' | 'error'; httpStatus?: number; code?: string; error?: string }
+type RunRecord = { attemptId: string; attemptNumber: number; date: string; account: string; source: string; status: string; message: string; startedAt: string; finishedAt?: string; durationMs?: number; checkinPosts: number; responseStatus?: number | null; submissionTrace?: SubmissionTrace; exchanges?: Exchange[]; errorStack?: string; code?: string; network?: 'direct' | 'proxy'; diagnostics?: DiagnosticStep[]; before?: Counters; after?: Counters }
 type ScheduleMode = 'fixed' | 'random'
 type CheckinState = {
     config: { enabled: boolean; time: string; scheduleMode?: ScheduleMode; randomStart?: string; randomEnd?: string; retryPolicy: RetryPolicy; account: string; hasCookie: boolean; hasPassword?: boolean; allowInsecureLogin?: boolean; credentialsReady?: boolean; hasFingerprint: boolean; credentialsUpdatedAt?: string; proxy: string }
@@ -306,21 +307,32 @@ const diagnosticSections = computed(() => {
     const sections = [
         {
             title: '执行摘要',
-            text: ['开始：' + formatTime(record.startedAt), '结束：' + formatTime(record.finishedAt), '尝试：第 ' + record.attemptNumber + ' 次', record.durationMs != null && '耗时：' + record.durationMs + ' ms', record.network && '网络：' + (record.network === 'proxy' ? '代理' : '直连'), selectedAction.value + '提交：' + record.checkinPosts + ' 次', record.code && '错误码：' + record.code, record.message].filter(Boolean).join('\n')
+            text: ['开始：' + formatTime(record.startedAt), '结束：' + formatTime(record.finishedAt), '尝试：第 ' + record.attemptNumber + ' 次', record.durationMs != null && '耗时：' + record.durationMs + ' ms', record.network && '网络：' + (record.network === 'proxy' ? '代理' : '直连'), selectedAction.value + '提交：' + record.checkinPosts + ' 次', record.code && '错误码：' + record.code, record.message, record.errorStack && '异常堆栈：\n' + record.errorStack].filter(Boolean).join('\n')
         }
     ]
     if (record.diagnostics?.length) sections.push({ title: '执行过程（北京时间）', text: record.diagnostics.map(formatStep).join('\n') })
+    if (record.exchanges?.length) {
+        record.exchanges.forEach((exchange, index) => {
+            const stepName = exchange.step ? stepNames[exchange.step] || exchange.step : ''
+            sections.push({ title: `请求 ${index + 1}${stepName ? ' · ' + stepName : ''}`, text: formatRequest(exchange.request) })
+            sections.push({
+                title: `响应 ${index + 1}`,
+                text: exchange.response
+                    ? formatResponse(exchange.response) + '\n\n' + formatResponseBody(exchange.response.body)
+                    : exchange.error || '未收到响应'
+            })
+        })
+    }
     const trace = record.submissionTrace
-    if (trace) {
-        sections.push({ title: '发送的请求（脱敏）', text: formatRequest(trace.request) })
-        sections.push({ title: '平台返回', text: trace.response ? formatResponse(trace.response) : trace.error || '未收到响应' })
-        if (trace.response) sections.push({ title: selectedAction.value === '抽奖' ? '响应摘要（脱敏）' : '响应正文 · ' + trace.response.body.bytes + ' 字节', text: formatResponseBody(trace.response.body) })
-    } else {
+    if (trace && !record.exchanges?.length) {
+        sections.push({ title: '最终提交请求', text: formatRequest(trace.request) })
+        sections.push({ title: '最终提交响应', text: trace.response ? formatResponse(trace.response) + '\n\n' + formatResponseBody(trace.response.body) : trace.error || '未收到响应' })
+    } else if (!trace && !record.exchanges?.length) {
         const status = record.responseStatus != null ? '已记录状态：HTTP ' + record.responseStatus + '\n' : ''
-        sections.push({ title: '平台请求详情', text: status + (record.checkinPosts ? '这条记录未保存请求地址、表单或响应正文。' : `没有记录到最终${selectedAction.value}提交。`) })
+        sections.push({ title: '平台请求详情', text: status + '这条历史记录中没有保存 HTTP 请求与响应。' })
     }
     const after = record.after
-    if (after) sections.push({ title: '站点回查', text: counterSummary(after, record.before) })
+    if (after || record.before) sections.push({ title: '站点回查', text: [record.before && '提交前：' + counterSummary(record.before), after && '提交后：' + counterSummary(after, record.before)].filter(Boolean).join('\n') })
     return sections
 })
 let timer: ReturnType<typeof setInterval> | undefined
@@ -378,15 +390,28 @@ function showRequest(record: RunRecord, draw = false) {
     requestDialog.value = true
 }
 function formatRequest(request: PlatformRequest) {
-    return [request.method + ' ' + request.url, 'Content-Type: ' + request.contentType, '', ...request.fields.map((field) => field + '=[已隐藏]')].join('\n').trimEnd()
+    const lines = [request.method + ' ' + request.url, 'Content-Type: ' + (request.contentType || '（无）')]
+    const headers = Object.entries(request.headers || {})
+    if (headers.length) {
+        lines.push('', '请求头：')
+        for (const [name, value] of headers) lines.push(name + ': ' + (Array.isArray(value) ? value.join(', ') : value))
+    }
+    if (request.fields?.length) {
+        lines.push('', '请求参数 / 表单：')
+        lines.push(...request.fields)
+    }
+    if (request.body !== undefined) {
+        lines.push('', '请求正文：', request.body)
+    }
+    return lines.join('\n')
 }
 function formatResponse(response: PlatformResponse) {
     return ['HTTP ' + response.status, response.location && 'Location: ' + response.location, response.contentType && 'Content-Type: ' + response.contentType].filter(Boolean).join('\n')
 }
 function formatResponseBody(body: ResponseBody) {
     if (body.kind === 'empty') return '（响应正文为空）'
-    if (body.kind === 'omitted') return '（响应格式、大小或内容不适合记录，未保存正文）'
-    return (body.text || '') + (body.truncated ? '\n…（预览已截断）' : '')
+    if (body.kind === 'binary') return `（二进制响应，共 ${body.bytes} 字节，未作为文本显示）`
+    return (body.text || '') + (body.truncated ? `\n…（正文共 ${body.bytes} 字节，仅显示前 ${(body.text || '').length} 个字符）` : '')
 }
 function counterSummary(value: Counters, before?: Counters) {
     const items: Array<[keyof Counters, string, string]> = [
@@ -401,11 +426,11 @@ function counterSummary(value: Counters, before?: Counters) {
         const previous = before?.[key]
         const change = previous != null && previous !== current ? `${previous} → ` : ''
         return `${label}：${change}${current}${unit}`
-    }).join(' · ') || '状态已确认'
+    }).join(' · ') || '未读取到计数数据'
 }
+const stepNames: Record<string, string> = { initial_state: '检查登录和签到状态', verification_page: '加载验证页面', verification_resources: '加载验证资源', verification_image: '加载验证图片', verification_check: '本地检查验证数据', verification_result: '站点验证', submit: '提交签到', readback: '回查签到状态' }
 function formatStep(step: DiagnosticStep) {
-    const names: Record<string, string> = { initial_state: '检查登录和签到状态', verification_page: '加载验证页面', verification_resources: '加载验证资源', verification_image: '加载验证图片', verification_check: '本地检查验证数据', verification_result: '站点验证', submit: '提交签到', readback: '回查签到状态' }
-    return [formatTime(step.startedAt), names[step.name] || step.name, step.outcome === 'ok' ? '已完成' : '失败', step.httpStatus != null && 'HTTP ' + step.httpStatus, step.code, step.durationMs + ' ms'].filter(Boolean).join(' · ')
+    return [formatTime(step.startedAt), stepNames[step.name] || step.name, step.outcome === 'ok' ? '已完成' : '失败', step.httpStatus != null && 'HTTP ' + step.httpStatus, step.code, step.error, step.durationMs + ' ms'].filter(Boolean).join(' · ')
 }
 async function copyDiagnostics() {
     const record = selectedRecord.value
