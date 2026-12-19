@@ -236,14 +236,13 @@ type CheckinState = {
     records: RunRecord[]
     lottery?: { enabled: boolean; todayClaimed: boolean; records: RunRecord[] }
 }
-type Provider = 'laowang' | 'fnat' | 'kuku' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'bbxy' | 'vrwanba'
+type Provider = 'laowang' | 'fnat' | 'xsijishe' | 'wnflb' | 'vrmoo' | 'bbxy' | 'vrwanba'
 type BrowserCredentialKind = 'cookie' | 'token'
 type CookieEntry = { name: string; value: string }
 type ProviderConfig = { name: string; page: string; passwordOnly?: boolean; browserCredential?: BrowserCredentialKind; requiresInsecureLogin?: boolean; requiresFingerprint?: boolean; authLabel?: string; accountLabel?: string; accountPlaceholder?: string; accountHelp?: string; credentialLabel?: string; credentialPlaceholder?: string; credentialHelp?: string; cookieCheck?: (data: Record<string, unknown>) => boolean }
 const providers: Record<Provider, ProviderConfig> = {
     laowang: { name: '老王论坛', page: 'https://laowang.vip/plugin.php?id=k_misign:sign', browserCredential: 'cookie', requiresFingerprint: true, cookieCheck: (data) => !!data.X9wU_2132_auth && !!data.X9wU_2132_saltkey },
     fnat: { name: 'FNAT', page: 'https://frp.fnat.cc/console/Sign', passwordOnly: true, requiresInsecureLogin: true },
-    kuku: { name: '百度库库', page: 'https://kuku.baidu.com/#/workbench/new-task', browserCredential: 'cookie', authLabel: '百度 Cookie 登录', accountLabel: '百度账号或昵称', accountPlaceholder: '填写资料页显示的账号或昵称', accountHelp: '必须与当前百度登录账号或昵称完全一致，用于阻止误用其他账号的 Cookie。', cookieCheck: (data) => !!data.BDUSS || !!data.BDUSS_BFESS },
     xsijishe: { name: '司机社', page: 'https://xsijishe.net/k_misign-sign.html', browserCredential: 'cookie', cookieCheck: (data) => !!data.SgL6_2132_auth && !!data.SgL6_2132_saltkey },
     wnflb: { name: '万能福利吧', page: 'https://www.wnflb2023.com/plugin.php?id=fx_checkin:list', browserCredential: 'cookie', cookieCheck: (data) => Object.keys(data).some((key) => key.endsWith('_auth') && !!data[key.slice(0, -5) + '_saltkey']) },
     vrmoo: { name: 'VR魔趣网', page: 'https://www.vrmoo.net', passwordOnly: true, accountLabel: '登录邮箱', accountPlaceholder: '填写 VR魔趣网登录邮箱', accountHelp: '必须填写站点登录邮箱，不是昵称或论坛用户名。' },

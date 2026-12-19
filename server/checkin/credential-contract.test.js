@@ -12,7 +12,7 @@ function providerDefinition(provider) {
 }
 
 test('front end and helper use one credential kind per provider', () => {
-    for (const provider of ['laowang', 'kuku', 'xsijishe', 'wnflb', 'vrwanba']) {
+    for (const provider of ['laowang', 'xsijishe', 'wnflb', 'vrwanba']) {
         assert.match(providerDefinition(provider), /browserCredential: 'cookie'/, provider)
         assert.match(helper, new RegExp(`\\['${provider}', 'cookie'\\]`), provider)
     }

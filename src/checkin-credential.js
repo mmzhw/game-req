@@ -7,7 +7,6 @@ const request = document.querySelector('#request')
 const status = document.querySelector('#status')
 const providerKinds = new Map([
     ['laowang', 'cookie'],
-    ['kuku', 'cookie'],
     ['xsijishe', 'cookie'],
     ['wnflb', 'cookie'],
     ['bbxy', 'token'],

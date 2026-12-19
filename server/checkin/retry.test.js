@@ -106,9 +106,9 @@ test('BBXY stops for expired credentials and never retries a timeout after submi
     assert.deepEqual([...notices.values()], [['final', null], ['unconfirmed', null]])
 })
 
-test('all eight sites have independent defaults and support fixed, hourly and staged retries', async (t) => {
+test('all seven sites have independent defaults and support fixed, hourly and staged retries', async (t) => {
     const { open } = await fixture(t)
-    for (const id of ['laowang', 'kuku', 'xsijishe', 'bbxy', 'vrmoo', 'vrwanba', 'wnflb', 'fnat']) {
+    for (const id of ['laowang', 'xsijishe', 'bbxy', 'vrmoo', 'vrwanba', 'wnflb', 'fnat']) {
         const site = { id, name: id, parseCookie: () => new Map([['session', 'demo']]) }
         const service = await open({ site })
         const initial = (await service.state()).config.retryPolicy

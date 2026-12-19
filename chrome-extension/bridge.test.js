@@ -72,7 +72,7 @@ test('requires one trusted click for one supported provider request', async () =
     const bridge = await loadBridge()
     assert.equal(bridge.posts[0].message.type, 'extension.ready')
     assert.equal(bridge.posts[0].message.version, 2)
-    assert.ok(bridge.posts[0].message.providers.includes('kuku'))
+    assert.ok(bridge.posts[0].message.providers.includes('laowang'))
     assert.equal(bridge.posts[0].targetOrigin, origin)
 
     await bridge.click({ trusted: false })

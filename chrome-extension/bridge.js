@@ -7,7 +7,7 @@
     const READY = 'extension.ready'
     const RESULT = 'extension.result'
     const ORIGINS_KEY = 'allowedOrigins'
-    const PROVIDERS = new Set(['laowang', 'kuku', 'xsijishe', 'wnflb', 'bbxy', 'vrwanba'])
+    const PROVIDERS = new Set(['laowang', 'xsijishe', 'wnflb', 'bbxy', 'vrwanba'])
 
     async function start() {
         if (!window.location.pathname.endsWith('/checkin-credential.html')) return

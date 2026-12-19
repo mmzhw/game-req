@@ -44,13 +44,6 @@ const router = createRouter({
             meta: { title: '消息通知', breadcrumbParent: 'checkin' }
         },
         {
-            path: '/checkin/kuku',
-            name: 'checkin-kuku',
-            component: () => import('@/views/CheckinConfig.vue'),
-            props: { provider: 'kuku' },
-            meta: { title: '百度库库签到', breadcrumbParent: 'checkin' }
-        },
-        {
             path: '/checkin/laowang',
             name: 'checkin-laowang',
             component: () => import('@/views/CheckinConfig.vue'),

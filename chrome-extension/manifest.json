@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "游戏工具箱签到凭据助手",
-    "version": "1.1.1",
+    "version": "1.1.2",
     "description": "为游戏工具箱读取受支持签到站点的 Cookie 或登录 Token。",
     "minimum_chrome_version": "102",
     "permissions": [
@@ -12,8 +12,6 @@
     ],
     "host_permissions": [
         "https://laowang.vip/*",
-        "https://kuku.baidu.com/*",
-        "https://*.baidu.com/*",
         "https://xsijishe.net/*",
         "https://www.wnflb2023.com/*",
         "https://www.vrwanba.com/*",

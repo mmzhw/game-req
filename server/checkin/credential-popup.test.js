@@ -56,7 +56,7 @@ function openPopup() {
         configure(provider = 'bbxy', credentialKind = 'token') {
             message(opener, { channel, version: protocolVersion, type: 'helper.configure', provider, credentialKind, siteName: '测试站点' })
         },
-        inject(version = protocolVersion, providers = ['bbxy', 'kuku', 'laowang']) {
+        inject(version = protocolVersion, providers = ['bbxy', 'laowang']) {
             message(window, { channel, version, type: 'extension.ready', providers })
         },
         click(isTrusted = true) {
@@ -133,13 +133,13 @@ test('the credential popup blocks duplicate extension bridges', () => {
 
 test('the credential popup rejects outdated and unsupported extension bridges', () => {
     const outdated = openPopup()
-    outdated.configure('kuku', 'cookie')
+    outdated.configure('laowang', 'cookie')
     outdated.inject(1, ['laowang'])
     assert.equal(outdated.request.disabled, true)
     assert.match(outdated.status.textContent, /版本过旧/)
 
     const unsupported = openPopup()
-    unsupported.configure('kuku', 'cookie')
+    unsupported.configure('wnflb', 'cookie')
     unsupported.inject(protocolVersion, ['laowang'])
     assert.equal(unsupported.request.disabled, true)
     assert.match(unsupported.status.textContent, /不支持该站点/)
@@ -147,7 +147,7 @@ test('the credential popup rejects outdated and unsupported extension bridges', 
 
 test('the credential popup reports an unresponsive extension after fifteen seconds', () => {
     const popup = openPopup()
-    popup.configure('kuku', 'cookie')
+    popup.configure('laowang', 'cookie')
     popup.inject()
     popup.click()
     assert.equal(popup.runTimer(15000), true)
